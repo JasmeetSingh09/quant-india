@@ -203,6 +203,19 @@ import warnings  # noqa: E402
 
 warnings.filterwarnings("ignore")
 os.environ.setdefault("QUANT_DATA_DIR", os.environ.get("TEMP", "/tmp"))
+# Set to "": alpha_model, the first module below, calls load_dotenv(backend/.env)
+# on import, and python-dotenv fills in a missing key but keeps one set to "".
+# Unset, DATABASE_URL came from a local backend/.env, and prediction_tracker and
+# simulator opened that database on import (shown on a copy, 27 Nov 2026). db is
+# imported before them and checked.
+os.environ["DATABASE_URL"] = ""
+import db  # noqa: E402
+
+check("db is SQLite, not a database named by DATABASE_URL or backend/.env", not db.IS_POSTGRES,
+      db.backend_name())
+if db.IS_POSTGRES:
+    print(f"passed {len(PASS)}, failed {len(FAIL)}")
+    sys.exit("Stopped before the modules below could use that database.")
 
 MODULES = ["alpha_model", "data_fetcher", "metrics", "monte_carlo",
            "prediction_tracker", "benchmark", "liquidity", "regime_detector",

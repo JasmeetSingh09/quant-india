@@ -75,7 +75,13 @@ except Exception:
 
 TMP = tempfile.mkdtemp(prefix="user_write_auth_")
 os.environ["QUANT_DATA_DIR"] = TMP
-for k in ("DATABASE_URL", "ADMIN_TOKEN", "ADMIN_USER_IDS", "SUPABASE_URL"):
+# "" rather than removed: main.py and most modules call load_dotenv(backend/.env)
+# on import, and python-dotenv fills in a missing key but keeps one set to "".
+# Removed, DATABASE_URL came back from a local backend/.env and db opened that
+# database, where this suite's test rows would land (shown on a copy, 27 Nov
+# 2026). db is imported first and checked before any test runs.
+os.environ["DATABASE_URL"] = ""
+for k in ("ADMIN_TOKEN", "ADMIN_USER_IDS", "SUPABASE_URL"):
     os.environ.pop(k, None)
 TEST_SECRET = "user-write-auth-test-secret-" + secrets.token_hex(16)
 os.environ["SUPABASE_JWT_SECRET"] = TEST_SECRET     # read by auth at import
@@ -91,11 +97,11 @@ class _Stub(types.ModuleType):       # keep main's import offline (no FinBERT, n
 sys.modules["sentiment"] = _Stub("sentiment")
 sys.modules["news"] = _Stub("news")
 
+import db                       # noqa: E402  (first: before anything loads backend/.env)
 import jwt                      # noqa: E402
 import auth                     # noqa: E402
 import rate_limit               # noqa: E402
 import main as M                # noqa: E402
-import db                       # noqa: E402
 import simulator                # noqa: E402
 import share                    # noqa: E402
 import thesis_records           # noqa: E402
@@ -110,7 +116,6 @@ from fastapi.testclient import TestClient    # noqa: E402
 
 rate_limit.check = lambda request: None      # measure access control, not throttling
 client = TestClient(M.app)
-assert str(db._SQLITE_PATH).startswith(TMP), db._SQLITE_PATH
 
 PASS, FAIL = [], []
 
@@ -118,6 +123,17 @@ PASS, FAIL = [], []
 def ok(cond, label, detail=""):
     (PASS if cond else FAIL).append(label)
     print(f"  [{'ok  ' if cond else 'FAIL'}] {label}" + (f"  {detail}" if detail else ""))
+
+
+# The assert that stood here checked only db._SQLITE_PATH, which db also sets
+# when it is on Postgres, so it would have let the suite run there. This stops
+# before any row is written.
+ok(not db.IS_POSTGRES and str(db._SQLITE_PATH).startswith(TMP),
+   "db is this suite's temporary SQLite, not a database named by DATABASE_URL or backend/.env",
+   f"{db.backend_name()}: {db._SQLITE_PATH}")
+if FAIL:
+    print(f"passed {len(PASS)}, failed {len(FAIL)}")
+    sys.exit("Stopped before any check could write its test rows to that database.")
 
 
 ME = "aaaaaaaa-1111-4111-8111-111111111111"       # a verified user in this test

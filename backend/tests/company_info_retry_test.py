@@ -26,7 +26,13 @@ try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 except Exception:
     pass
+# Set to "": alpha_model calls load_dotenv(backend/.env) on import, and
+# python-dotenv fills in a missing key but keeps one set to "". Unset,
+# DATABASE_URL came from a local backend/.env and universe_scan's db opened that
+# database (shown on a copy, 27 Nov 2026). db is imported first and checked.
+os.environ["DATABASE_URL"] = ""
 
+import db  # noqa: E402  (first: before anything loads backend/.env)
 import yfinance  # noqa: E402
 
 PASS, FAIL = [], []
@@ -36,6 +42,13 @@ def check(name, cond, detail=""):
     (PASS if cond else FAIL).append(name)
     print(f"  [{'ok  ' if cond else 'FAIL'}] {name}" + (f"  {detail}" if detail else ""),
           flush=True)
+
+
+check("db is SQLite, not a database named by DATABASE_URL or backend/.env", not db.IS_POSTGRES,
+      db.backend_name())
+if FAIL:
+    print(f"passed {len(PASS)}, failed {len(FAIL)}")
+    sys.exit("Stopped before any check could use that database.")
 
 
 def banner(title):

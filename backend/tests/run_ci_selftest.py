@@ -2,10 +2,11 @@
 run_ci_selftest.py — a gate nobody has seen fail is not a gate.
 
 Builds small fake suites, each broken in exactly one way the gate must catch,
-and asserts run_ci.py rejects each for the right reason. Then it runs the gate
-end to end as CI does and checks the exit code: 1 when any suite fails, 0 only
-when all pass. CI runs this before the real suites, so a gate that has quietly
-stopped failing things is caught on the same push.
+and asserts run_ci.py rejects each for the right reason. It checks that a suite
+is handed no database, from the gate's environment or from a .env file. Then it
+runs the gate end to end as CI does and checks the exit code: 1 when any suite
+fails, 0 only when all pass. CI runs this before the real suites, so a gate
+that has quietly stopped failing things is caught on the same push.
 """
 import json
 import os
@@ -62,6 +63,22 @@ FAKES = {
     "earlier_failure_later_pass.py": (
         'print("passed 3, failed 1")\n'
         'print("TOTAL CHECKS: 120\\nFAILURES: 0")'),
+    # What every suite starts with, and what a load_dotenv like main.py's then
+    # does to it. Until 27 Nov 2026 the gate removed DATABASE_URL and nothing
+    # stopped backend/.env from putting it back. Names states, never values.
+    "reads_its_env.py": (
+        "import os\n"
+        "from dotenv import load_dotenv\n"
+        "def url():\n"
+        "    v = os.environ.get('DATABASE_URL')\n"
+        "    return 'absent' if v is None else ('empty' if v == '' else 'set')\n"
+        "print(f\"at start: PYTHON_DOTENV_DISABLED={os.environ.get('PYTHON_DOTENV_DISABLED')} \"\n"
+        "      f\"DATABASE_URL={url()}\")\n"
+        "load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'dotenv_naming_a_db.txt'))\n"
+        "print(f\"after load_dotenv: DATABASE_URL={url()} \"\n"
+        "      f\"SELFTEST_FROM_DOTENV={os.environ.get('SELFTEST_FROM_DOTENV', 'absent')}\")\n"
+        "print('TOTAL CHECKS: 120\\nFAILURES: 0')"),
+    "dotenv_naming_a_db.txt": "DATABASE_URL=postgresql://x:y@127.0.0.1:1/z\nSELFTEST_FROM_DOTENV=loaded",
 }
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -111,6 +128,30 @@ with tempfile.TemporaryDirectory() as tmp:
     r = run("earlier_failure_later_pass.py", floor=100)
     check("a later full summary is what counts, not an earlier sub-total",
           r["ok"] and r["checks"] == 120, "; ".join(r["reasons"]) or str(r["checks"]))
+
+    print("\n" + "=" * 74 + "\nNO SUITE GETS A DATABASE, FROM THE GATE'S ENVIRONMENT OR FROM backend/.env\n"
+          + "=" * 74)
+    # The gate's own environment names a database, as a laptop's might, and the
+    # dotenv switch is unset there, so what the suite sees must come from run_ci.py.
+    saved = {k: os.environ.get(k) for k in ("DATABASE_URL", "PYTHON_DOTENV_DISABLED")}
+    os.environ["DATABASE_URL"] = "postgresql://x:y@127.0.0.1:1/z"
+    os.environ.pop("PYTHON_DOTENV_DISABLED", None)
+    try:
+        r = run("reads_its_env.py")
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    lines = r["tail"].splitlines()
+    start = next((ln for ln in lines if ln.startswith("at start:")), r["tail"].strip()[-200:])
+    after = next((ln for ln in lines if ln.startswith("after load_dotenv:")), "")
+    check("a suite is launched with PYTHON_DOTENV_DISABLED=1 and DATABASE_URL set to empty",
+          start == "at start: PYTHON_DOTENV_DISABLED=1 DATABASE_URL=empty", start)
+    check("  ...and a load_dotenv of a file naming a database then sets nothing",
+          "SELFTEST_FROM_DOTENV=absent" in after and "DATABASE_URL=set" not in after,
+          after or "no output")
 
     print("\n" + "=" * 74 + "\nEND TO END — THE EXIT CODE CI ACTUALLY READS\n" + "=" * 74)
     gate = os.path.join(HERE, "run_ci.py")

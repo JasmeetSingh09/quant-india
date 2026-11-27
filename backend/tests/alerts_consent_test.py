@@ -43,7 +43,12 @@ except Exception:
 
 TMP = tempfile.mkdtemp(prefix="alerts_consent_")
 os.environ["QUANT_DATA_DIR"] = TMP
-os.environ.pop("DATABASE_URL", None)
+# "" rather than removed: alerts and main.py call load_dotenv(backend/.env) on
+# import, and python-dotenv fills in a missing key but keeps one set to "".
+# Removed, DATABASE_URL came back from a local backend/.env and db opened that
+# database, where this suite's alert opt-ins would be written (shown on a copy,
+# 27 Nov 2026). db is imported first and checked before any test runs.
+os.environ["DATABASE_URL"] = ""
 os.environ.pop("ADMIN_TOKEN", None)
 os.environ.pop("ADMIN_USER_IDS", None)
 # Set on purpose: the old code fell back to this inbox. Nothing may reach it.
@@ -62,6 +67,7 @@ class _Stub(types.ModuleType):
 sys.modules["sentiment"] = _Stub("sentiment")
 sys.modules["news"] = _Stub("news")
 
+import db                       # noqa: E402  (first: alerts loads backend/.env)
 import jwt                      # noqa: E402
 import auth                     # noqa: E402
 import alerts                   # noqa: E402
@@ -70,7 +76,6 @@ import main as M                # noqa: E402
 import user_prefs               # noqa: E402
 import watchlist                # noqa: E402
 import account_deletion         # noqa: E402
-import db                       # noqa: E402
 from fastapi.testclient import TestClient   # noqa: E402
 
 PASS, FAIL = [], []
@@ -79,6 +84,17 @@ PASS, FAIL = [], []
 def ok(cond, label, detail=""):
     (PASS if cond else FAIL).append(label)
     print(f"  [{'ok  ' if cond else 'FAIL'}] {label}" + (f"  {detail}" if detail else ""))
+
+
+# Replaces an assert on db._SQLITE_PATH alone, further down, which would have
+# passed on Postgres too (db sets the path either way). This stops before any
+# row is written.
+ok(not db.IS_POSTGRES and str(db._SQLITE_PATH).startswith(TMP),
+   "db is this suite's temporary SQLite, not a database named by DATABASE_URL or backend/.env",
+   f"{db.backend_name()}: {db._SQLITE_PATH}")
+if FAIL:
+    print(f"passed {len(PASS)}, failed {len(FAIL)}")
+    sys.exit("Stopped before any check could write to that database.")
 
 
 def token(sub, secret=TEST_SECRET, meta=None, exp_in=600):
@@ -125,7 +141,6 @@ import data_fetcher             # noqa: E402
 data_fetcher.get_financial_metrics = lambda t: {}
 rate_limit.check = lambda request: None
 client = TestClient(M.app)
-assert str(db._SQLITE_PATH).startswith(TMP), db._SQLITE_PATH
 
 NOT_ADVICE = "Educational research tool, not investment advice; not SEBI-registered."
 

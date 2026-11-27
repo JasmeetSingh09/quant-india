@@ -44,7 +44,12 @@ except Exception:
 
 TMP = tempfile.mkdtemp(prefix="mail_limiter_")
 os.environ["QUANT_DATA_DIR"] = TMP
-os.environ.pop("DATABASE_URL", None)
+# "" rather than removed: alerts and main.py call load_dotenv(backend/.env) on
+# import, and python-dotenv fills in a missing key but keeps one set to "".
+# Removed, DATABASE_URL came back from a local backend/.env and db opened that
+# database, where this suite's opt-ins and addresses would be written (shown on
+# a copy, 27 Nov 2026). db is imported first and checked before any test runs.
+os.environ["DATABASE_URL"] = ""
 os.environ.pop("ADMIN_TOKEN", None)
 os.environ.pop("ADMIN_USER_IDS", None)
 os.environ["GMAIL_RECEIVER"] = "owner@example.com"
@@ -62,6 +67,7 @@ class _Stub(types.ModuleType):
 sys.modules["sentiment"] = _Stub("sentiment")
 sys.modules["news"] = _Stub("news")
 
+import db                       # noqa: E402  (first: alerts loads backend/.env)
 import jwt                      # noqa: E402
 import auth                     # noqa: E402
 import alerts                   # noqa: E402
@@ -77,6 +83,15 @@ PASS, FAIL = [], []
 def ok(cond, label, detail=""):
     (PASS if cond else FAIL).append(label)
     print(f"  [{'ok  ' if cond else 'FAIL'}] {label}" + (f"  {detail}" if detail else ""))
+
+
+# db._SQLITE_PATH alone would not do: db sets it on Postgres too.
+ok(not db.IS_POSTGRES and str(db._SQLITE_PATH).startswith(TMP),
+   "db is this suite's temporary SQLite, not a database named by DATABASE_URL or backend/.env",
+   f"{db.backend_name()}: {db._SQLITE_PATH}")
+if FAIL:
+    print(f"passed {len(PASS)}, failed {len(FAIL)}")
+    sys.exit("Stopped before any check could write to that database.")
 
 
 def token(sub, secret=TEST_SECRET, email=None, meta_email=None, exp_in=600):

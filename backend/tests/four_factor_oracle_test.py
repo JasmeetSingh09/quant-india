@@ -39,7 +39,12 @@ except Exception:
 
 TMP = tempfile.mkdtemp(prefix="v1_oracle_")
 os.environ["QUANT_DATA_DIR"] = TMP
-os.environ.pop("DATABASE_URL", None)
+# "" rather than removed: alpha_model and metrics call load_dotenv(backend/.env)
+# on import, and python-dotenv fills in a missing key but keeps one set to "".
+# Removed, DATABASE_URL came back from a local backend/.env and db opened that
+# database, where section 6 writes its synthetic rows (shown on a copy, 27 Nov
+# 2026). db is imported first and checked in section 0.
+os.environ["DATABASE_URL"] = ""
 
 # Heavy providers are replaced before anything imports them.
 class _Stub(types.ModuleType):
@@ -60,6 +65,7 @@ sys.modules["sentiment"] = _sent
 import numpy as np          # noqa: E402  (only to build provider-shaped frames)
 import pandas as pd         # noqa: E402
 
+import db                   # noqa: E402  (first: before anything loads backend/.env)
 import alpha_model as A     # noqa: E402
 import data_fetcher as DF   # noqa: E402
 import metrics as MET       # noqa: E402
@@ -79,6 +85,16 @@ def check(cid, name, cond, detail="", defect=None):
                     "status": status, "detail": str(detail)[:400], "defect": defect})
     tag = f" [{defect}]" if defect and not cond else ""
     print(f"  [{'ok  ' if cond else 'FAIL'}] {cid} {name}{tag}" + (f"  {detail}" if detail else ""))
+
+
+section("0. ISOLATION — temporary SQLite, never a database named by backend/.env")
+# db sets _SQLITE_PATH on Postgres too, so the path alone would not show it.
+_on_temp_sqlite = not db.IS_POSTGRES and str(db._SQLITE_PATH).startswith(TMP)
+check("I01", "db is this suite's temporary SQLite, not a database named by DATABASE_URL or backend/.env",
+      _on_temp_sqlite, f"{db.backend_name()}: {db._SQLITE_PATH}")
+if not _on_temp_sqlite:
+    print("passed 0, failed 1")
+    sys.exit("Stopped before section 6 could write to that database.")
 
 
 def close(a, b, tol=1e-9):

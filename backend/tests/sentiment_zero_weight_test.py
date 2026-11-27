@@ -29,7 +29,11 @@ try:
 except Exception:
     pass
 os.environ.setdefault("QUANT_DATA_DIR", os.environ.get("TEMP", "/tmp"))
-os.environ.pop("DATABASE_URL", None)
+# "" rather than removed: alpha_model calls load_dotenv(backend/.env) on import,
+# and python-dotenv fills in a missing key but keeps one set to "". Removed,
+# DATABASE_URL came back from a local backend/.env and strategy_version's db
+# opened that database (shown on a copy, 27 Nov 2026). db is imported first.
+os.environ["DATABASE_URL"] = ""
 
 _news = types.ModuleType("news")
 _news.get_stock_news = lambda ticker, days_back=14: []
@@ -38,6 +42,7 @@ _sent = types.ModuleType("sentiment")
 _sent.score_headline = lambda title: {"label": "positive", "confidence": 0.9}
 sys.modules["sentiment"] = _sent
 
+import db                                                     # noqa: E402  (first: see above)
 import alpha_model as AM                                      # noqa: E402
 import strategy_version as SV                                 # noqa: E402
 
@@ -49,6 +54,13 @@ def ok(cond, label, detail=""):
     PASS += bool(cond)
     FAIL += not cond
     print(f"  {'PASS' if cond else 'FAIL'}  {label}  {'' if cond else detail}")
+
+
+ok(not db.IS_POSTGRES, "db is SQLite, not a database named by DATABASE_URL or backend/.env",
+   db.backend_name())
+if FAIL:
+    print(f"\nTOTAL: {PASS + FAIL}  FAILURES: {FAIL}")
+    sys.exit("Stopped before any check could use that database.")
 
 
 OLD = [{"title": "NCLIND Stock Price and Chart — NSE:NCLIND", "published_at": "2017-07-22T07:15:21"},

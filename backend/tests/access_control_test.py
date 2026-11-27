@@ -35,7 +35,12 @@ except Exception:
 
 TMP = tempfile.mkdtemp(prefix="access_control_")
 os.environ["QUANT_DATA_DIR"] = TMP
-os.environ.pop("DATABASE_URL", None)
+# "" rather than removed: main.py and most modules call load_dotenv(backend/.env)
+# on import, and python-dotenv fills in a missing key but keeps one set to "".
+# Removed, DATABASE_URL came back from a local backend/.env and db opened that
+# database, where the admin routes below would write (shown on a copy, 27 Nov
+# 2026). db is imported first and checked before any route runs.
+os.environ["DATABASE_URL"] = ""
 os.environ.pop("ADMIN_TOKEN", None)
 os.environ.pop("ADMIN_USER_IDS", None)
 TEST_SECRET = "access-control-test-secret-" + secrets.token_hex(16)
@@ -57,12 +62,30 @@ class _Stub(types.ModuleType):
 sys.modules["sentiment"] = _Stub("sentiment")
 sys.modules["news"] = _Stub("news")
 
+import db                       # noqa: E402  (first: before anything loads backend/.env)
 import jwt                      # noqa: E402
 import auth                     # noqa: E402
 import rate_limit               # noqa: E402
 import main as M                # noqa: E402
 from fastapi.routing import APIRoute        # noqa: E402
 from fastapi.testclient import TestClient   # noqa: E402
+
+PASS, FAIL = [], []
+
+
+def ok(cond, label, detail=""):
+    (PASS if cond else FAIL).append(label)
+    print(f"  [{'ok  ' if cond else 'FAIL'}] {label}" + (f"  {detail}" if detail else ""))
+
+
+# Checked here, before init_table() below creates a table. db._SQLITE_PATH alone
+# would not do: db sets it on Postgres too.
+ok(not db.IS_POSTGRES and str(db._SQLITE_PATH).startswith(TMP),
+   "db is this suite's temporary SQLite, not a database named by DATABASE_URL or backend/.env",
+   f"{db.backend_name()}: {db._SQLITE_PATH}")
+if FAIL:
+    print(f"passed {len(PASS)}, failed {len(FAIL)}")
+    sys.exit("Stopped before any route could write to that database.")
 
 rate_limit.check = lambda request: None     # measure access control, not throttling
 
@@ -72,13 +95,6 @@ rate_limit.check = lambda request: None     # measure access control, not thrott
 # failed with "no such table: predictions" (red from 2026-11-11 to 2026-11-16).
 import prediction_tracker       # noqa: E402
 prediction_tracker.init_table()
-
-PASS, FAIL = [], []
-
-
-def ok(cond, label, detail=""):
-    (PASS if cond else FAIL).append(label)
-    print(f"  [{'ok  ' if cond else 'FAIL'}] {label}" + (f"  {detail}" if detail else ""))
 
 
 def token(sub, secret=TEST_SECRET, email=None):

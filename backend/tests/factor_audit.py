@@ -26,6 +26,13 @@ import sys
 from collections import defaultdict
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "modules"))
+# A DATABASE_URL set in the terminal is used; one in backend/.env is not. The
+# modules below call load_dotenv(backend/.env), which fills in a missing key but
+# never replaces a set one, even "". Before 27 Nov 2026 a backend/.env naming a
+# Postgres server was enough: on a copy, this audit opened db on it and read
+# alpha_scan2 and factor_history there. To audit a real scan on purpose, set
+# DATABASE_URL in the terminal.
+os.environ.setdefault("DATABASE_URL", "")
 
 import numpy as np
 

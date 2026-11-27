@@ -5,13 +5,30 @@ every push, after `run_ci_selftest.py` proves the gate can still fail.
 
 A suite is in the gate only if it passes **in a clean checkout, with the network
 blocked, in its own temp and data directories**. Its floor is the check count it
-reported under those conditions on 2026-09-11. The list and floors live in
-`SUITES` at the top of `run_ci.py`.
+reported under those conditions: on 2026-09-11 for the suites in the gate then,
+and for each later suite on the day it joined, or the day its floor was last
+raised. The list and floors live in `SUITES` at the top of `run_ci.py`.
 
 A suite fails the gate if it exits non-zero, runs past its time limit, prints a
 failure count above zero, prints fewer checks than its floor (or no count), or
 tries to reach the network. The network block covers Python sockets, DNS, and
 `curl_cffi`, the C library yfinance downloads through.
+
+The block cannot see the database driver: psycopg2 is C too, so a suite must
+never find a database address. The gate starts every suite with
+`PYTHON_DOTENV_DISABLED=1`, so no `load_dotenv` call (`main.py` and many
+modules make one) reads `backend/.env`, and with an empty `DATABASE_URL`. The suites that import `main`
+also set `DATABASE_URL` to `''` themselves and refuse to run on Postgres.
+Removing the variable is not enough: python-dotenv 1.2.4 fills in any key
+missing from the environment from `backend/.env`, and leaves alone only a key
+that is set, even to `''`. Until 27 Nov 2026 the gate and four suites
+(`user_write_auth_test.py`, `access_control_test.py`,
+`mail_and_limiter_test.py`, `alerts_consent_test.py`) only removed it, and the
+suites imported `main` before `db`, so a production `DATABASE_URL` in a local
+`backend/.env` would have sent their test rows to the production database
+(shown on copies that day; GitHub CI has no `.env`). Still, never put the
+production `DATABASE_URL` in a local `backend/.env`; set it in the terminal only
+when you mean to reach production.
 
 ## In the gate: 80 suites
 
@@ -54,6 +71,14 @@ offline, and a slow day at Yahoo must not block a deploy.
   `.github/workflows/nightly.yml` runs it at 03:30 UTC. Its judging logic is
   tested offline by `nightly_production_check_test.py`, which is in the gate.
 
+### Fails on a known defect
+
+`four_factor_oracle_test.py` uses synthetic inputs and stubs every provider,
+but it fails 3 checks on the open sector-map defect D-01
+(`docs/AUDIT_FOUR_FACTOR_2026-10-14.md`; `HANDOVER.md`, Known issues). Fixing
+D-01 changes scores, so it needs a written proposal and the owner's approval
+first (`AGENTS.md` rule 3). The suite can join once D-01 is fixed.
+
 ### Needs the local price archive
 
 `version_provenance_audit.py` passes in a working copy (31 checks, 0 gaps) but
@@ -82,4 +107,6 @@ splitting out; it has not been yet.
 Run it in a clean checkout with the network blocked (`run_ci.py --manifest`
 with a one-line JSON list does this). If it passes, add it to `SUITES` with the
 count it printed as its floor. Raising a floor needs no reason; lowering one
-means accepting that fewer things are checked, so say why in the commit.
+means accepting that fewer things are checked, so say why in the commit. A suite
+that imports `main` must set `DATABASE_URL` to `''` before it does, and refuse
+to run on Postgres.

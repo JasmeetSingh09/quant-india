@@ -24,8 +24,14 @@ except Exception:
 TMP = tempfile.mkdtemp()
 open(os.path.join(TMP, "quant_platform.db"), "wb").close()
 os.environ["QUANT_DATA_DIR"] = TMP
-os.environ.pop("DATABASE_URL", None)
+# "" rather than removed: metrics and alpha_model call load_dotenv(backend/.env)
+# on import, and python-dotenv fills in a missing key but keeps one set to "".
+# Removed, DATABASE_URL came back from a local backend/.env and db opened that
+# database, where section 3 inserts made-up bhavcopy_eod rows (shown on a copy,
+# 27 Nov 2026). db is imported first and checked before any test runs.
+os.environ["DATABASE_URL"] = ""
 
+import db  # noqa: E402  (first: before anything loads backend/.env)
 import data_fetcher  # noqa: E402
 import metrics  # noqa: E402
 import alpha_model  # noqa: E402
@@ -36,6 +42,15 @@ PASS, FAIL = [], []
 def ok(cond, label):
     (PASS if cond else FAIL).append(label)
     print(f"  [{'ok  ' if cond else 'FAIL'}] {label}")
+
+
+# db sets _SQLITE_PATH on Postgres too, so the path alone would not show it.
+ok(not db.IS_POSTGRES and str(db._SQLITE_PATH).startswith(TMP),
+   f"db is this test's temporary SQLite, not a database named by DATABASE_URL or backend/.env "
+   f"({db.backend_name()})")
+if FAIL:
+    print(f"passed {len(PASS)}, failed {len(FAIL)}")
+    sys.exit("Stopped before section 3 could write to that database.")
 
 
 print("\n1. Piotroski reads the statements when .info lacks them")

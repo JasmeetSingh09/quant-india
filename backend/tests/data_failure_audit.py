@@ -16,6 +16,12 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "modules"))
+# A DATABASE_URL set in the terminal is used; one in backend/.env is not. The
+# modules below call load_dotenv(backend/.env), which fills in a missing key but
+# never replaces a set one, even "". Before 27 Nov 2026 a backend/.env naming a
+# Postgres server was enough: on a copy, this audit opened db on it and sent at
+# least 40 statements, among them CREATE/ALTER TABLE and 5 INSERT INTO advice_log.
+os.environ.setdefault("DATABASE_URL", "")
 
 checks = 0
 failures = []

@@ -32,6 +32,20 @@ def check(cond, label, ctx=""):
     if not cond: FAILS.append(f"[{label}] {ctx}")
 def section(s): print(f"\n=== {s} ===")
 
+# DATABASE_URL is set to "": portfolio_optimizer calls load_dotenv(backend/.env)
+# on import, and python-dotenv fills in a missing key but keeps one set to "".
+# Unset, it came from a local backend/.env, and the backtests' integrity label
+# (backtest_integrity reads bhavcopy_eod) opened that database 6 times in one
+# run, every failure swallowed, so the suite still passed (shown on a copy,
+# 27 Nov 2026). db is imported first and checked.
+import os
+os.environ["DATABASE_URL"] = ""
+import db
+check(not db.IS_POSTGRES, "db_not_sqlite", db.backend_name())
+if db.IS_POSTGRES:
+    print(f"TOTAL CHECKS: {N}\nFAILURES:     {len(FAILS)}")
+    sys.exit("Stopped: db is on a database named by DATABASE_URL or backend/.env, not SQLite.")
+
 rng = np.random.default_rng(20260716)
 random.seed(20260716)   # seed the stdlib RNG too — random.choice() is used below,
                         # and without this the suite is NOT reproducible run-to-run

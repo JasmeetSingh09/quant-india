@@ -45,7 +45,7 @@ NETBLOCK = os.path.join(HERE, "ci")
 # network blocked. What is NOT here, and why, is in tests/CI_SUITES.md.
 SUITES = [
     ("test_core_properties.py",          81215, 600),
-    ("test_new_algorithms_stress.py",    87173, 600),
+    ("test_new_algorithms_stress.py",    87174, 600),   # +1: db is SQLite, 27 Nov 2026
     ("data_integrity_test.py",             113, 300),
     ("corporate_action_audit_test.py",      66, 120),
     ("bhavcopy_history_test.py",            51, 120),
@@ -61,7 +61,7 @@ SUITES = [
     ("news_matching_test.py",               77, 120),
     ("piotroski_availability_test.py",      39, 120),
     ("false_zero_recording_test.py",        35, 120),
-    ("bounded_cache_test.py",               34, 120),
+    ("bounded_cache_test.py",               36, 120),   # +1: db is SQLite, 27 Nov 2026; the 36 it prints (was 35 on a floor of 34)
     ("integrity_evidence_test.py",          34, 120),
     ("adjusted_prices_test.py",             33, 120),
     ("nse_collection_pause_test.py",        36, 120),
@@ -74,7 +74,7 @@ SUITES = [
     ("optimizer_properties_test.py",        24, 120),
     ("universe_filter_test.py",             44, 120),
     ("nightly_production_check_test.py",    35, 120),
-    ("company_info_retry_test.py",          15, 120),
+    ("company_info_retry_test.py",          16, 120),   # +1: db is SQLite, 27 Nov 2026
     ("statement_factors_test.py",           21, 120),
     ("unscoreable_reason_test.py",          13, 120),
     ("risk_metrics_test.py",                18, 120),
@@ -103,21 +103,21 @@ SUITES = [
     ("stock_compare_test.py",               25, 60),
     ("stock_analysis_test.py",              49, 120),
     ("regime_retired_test.py",              11, 60),
-    ("v150_fixes_test.py",                  25, 120),
+    ("v150_fixes_test.py",                  26, 120),   # +1: db is SQLite, 27 Nov 2026
     ("security_names_test.py",              15, 60),
     ("adjustment_orphan_test.py",            4, 60),
     ("rights_adjustment_test.py",            7, 60),
-    ("access_control_test.py",              30, 300),
-    ("mail_and_limiter_test.py",            51, 300),   # V4-03/14/16 + Codex R1-R7, 18 Nov 2026
-    ("alerts_consent_test.py",              73, 300),   # V4-04/R4 + V4-02 + not-advice line + review fixes, 19 Nov 2026
+    ("access_control_test.py",              31, 300),   # +1: db is SQLite, 27 Nov 2026
+    ("mail_and_limiter_test.py",            52, 300),   # V4-03/14/16 + Codex R1-R7, 18 Nov 2026; +1: db is SQLite, 27 Nov
+    ("alerts_consent_test.py",              74, 300),   # V4-04/R4 + V4-02 + not-advice line + review fixes, 19 Nov 2026; +1: db is SQLite, 27 Nov
     ("account_deletion_test.py",            71, 300),   # + not-configured 503 wording, + 'unverified:<id>' rows, 27 Nov 2026
-    ("user_write_auth_test.py",            278, 300),   # write gate + aud check; setup limits never refuse a save; id-change caveats, 27 Nov 2026
+    ("user_write_auth_test.py",            279, 300),   # write gate + aud check; setup limits never refuse a save; id-change caveats; db is SQLite, 27 Nov 2026
     ("missing_price_test.py",               35, 120),   # no buy-price or fixed-USD/INR stand-ins, 27 Nov 2026
     ("sim_write_bounds_test.py",            21, 300),   # snapshot throttle, challenge size and row cap, dot names, 27 Nov 2026
     ("explicit_null_fields_test.py",        17, 300),   # a field that defaults to None takes null (Methods tab 422), 27 Nov 2026
     ("memory_release_test.py",               5,  60),
     ("scan_completeness_test.py",           11, 120),
-    ("sentiment_zero_weight_test.py",        8, 120),
+    ("sentiment_zero_weight_test.py",        9, 120),   # +1: db is SQLite, 27 Nov 2026
     ("sector_map_spec_test.py",             15, 60),
     ("finbert_pin_test.py",                 13, 60),
     ("reparse_external_test.py",             4, 60),
@@ -185,6 +185,21 @@ def run_suite(path, min_checks, timeout, cwd=BACKEND):
         for k in list(env):
             if re.match(r"^(DATABASE_URL|SUPABASE.*|PG(HOST|USER|PASSWORD|DATABASE))$", k):
                 env.pop(k)                       # never a production database from CI
+        # ...and never one from backend/.env. main.py and 20 modules call
+        # load_dotenv(backend/.env) on import, and python-dotenv fills in any key
+        # that is missing, so removing DATABASE_URL above did not keep it out. On
+        # 27 Nov 2026, on a copy whose backend/.env named a Postgres server, 9 of
+        # the 80 suites opened db on it through this gate. Four write test rows
+        # through the API (user_write_auth, access_control, mail_and_limiter,
+        # alerts_consent), v150_fixes inserts bhavcopy_eod rows, and
+        # test_new_algorithms_stress passed anyway. GitHub CI has no .env; a
+        # laptop may. PYTHON_DOTENV_DISABLED=1 turns every load_dotenv into a
+        # no-op (python-dotenv 1.2.4, the version the production lock pins,
+        # honours it). DATABASE_URL="" covers a python-dotenv that does not:
+        # load_dotenv never replaces a key that is set, even to "", and db.py
+        # reads "" as SQLite. run_ci_selftest.py checks both reach every suite.
+        env["PYTHON_DOTENV_DISABLED"] = "1"
+        env["DATABASE_URL"] = ""
         env["PYTHONPATH"] = NETBLOCK + os.pathsep + env.get("PYTHONPATH", "")
         env["CI_NET_LOG"] = netlog
         env["PYTHONIOENCODING"] = "utf-8"
