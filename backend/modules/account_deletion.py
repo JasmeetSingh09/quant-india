@@ -56,7 +56,15 @@ def _existing_tables(conn) -> set[str]:
 def deletable(user_id: str) -> bool:
     """Only a verified, signed-in user can delete. 'public' is the shared
     anonymous bucket, and an 'unverified:' id came from a token that failed
-    verification, so neither may erase anything."""
+    verification, so neither may erase anything.
+
+    Also refused while token verification is not configured (neither
+    SUPABASE_JWT_SECRET nor SUPABASE_URL set): auth then falls back to the
+    UNVERIFIED `sub`, so a forged token could name any user and erase their
+    account, sign-in record included. Fails closed (wrap-up review, 27 Nov 2026)."""
+    import auth
+    if not auth._verification_configured():
+        return False
     return bool(user_id) and user_id != PUBLIC_USER and not user_id.startswith("unverified:")
 
 

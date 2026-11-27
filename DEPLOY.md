@@ -41,7 +41,7 @@ git push -u origin main
      user's own confirmed, opted-in address — `GMAIL_RECEIVER` is no longer read)
    - `FRONTEND_URL` = leave blank for now; fill in after Step 3
 5. Click **Create**. First build takes ~10 min (it downloads FinBERT).
-6. When live, copy the URL, e.g. `https://quant-india-backend.onrender.com`.
+6. When live, copy the URL, e.g. `https://quant-india.onrender.com`.
    Test it: open `<that URL>/` — you should see the JSON status message.
 
 ---
@@ -53,7 +53,7 @@ git push -u origin main
 3. Set **Root Directory** to `frontend`.
 4. Under **Environment Variables**, add:
    - `VITE_API_URL` = your Render backend URL from Step 2
-     (e.g. `https://quant-india-backend.onrender.com`)
+     (e.g. `https://quant-india.onrender.com`)
 5. Click **Deploy**. ~2 min. You get a public URL like
    `https://quant-india.vercel.app` — **this is your shareable link.**
 

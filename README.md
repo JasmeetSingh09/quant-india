@@ -14,7 +14,10 @@ cd backend
 python tests/test_core_properties.py         # ~81,000 assertions
 python tests/test_new_algorithms_stress.py   # ~87,000 assertions
 python tests/test_modules_integration.py     # import-safety + integration
+python tests/run_ci.py                       # the whole backend suite (52 suites)
 ```
+
+The frontend has no test script. `cd frontend && npm run build` checks that it compiles.
 
 See **[VALIDATION.md](VALIDATION.md)** for each model's formulation, how it was
 validated, its assumptions, and its known limitations — and
@@ -77,7 +80,7 @@ source venv/bin/activate
 pip install -r requirements.txt
 
 cp .env.example .env
-# Edit .env and add your NEWS_API_KEY
+# Edit .env and add your NEWS_API_KEY (names only listed below)
 ```
 
 > **GPU note:** `requirements.txt` installs the CPU build of PyTorch. If you have an NVIDIA GPU, replace the `torch` line with:
@@ -103,12 +106,29 @@ Frontend is live at `http://localhost:5173`. The Vite dev server proxies `/api` 
 
 ### Environment variables
 
+Backend (`backend/.env`, copy from `backend/.env.example`; set on Render in production):
+
 | Variable | Required | Description |
 |---|---|---|
 | `NEWS_API_KEY` | Yes | [newsapi.org](https://newsapi.org) free key |
-| `GMAIL_ADDRESS` | No | Gmail address for price/signal alerts |
+| `GMAIL_ADDRESS` | No | Gmail address that sends alerts |
 | `GMAIL_APP_PASSWORD` | No | Gmail app password (not your main password) |
-| `FRONTEND_URL` | No | Set in production for CORS (your Vercel URL) |
+| `FRONTEND_URL` / `BACKEND_URL` | No | Set in production for CORS and email links |
+| `SUPABASE_URL` | Production | Your Supabase project URL. Needed so the backend can verify sign-in tokens. Without it, account deletion is switched off on purpose. |
+| `SUPABASE_JWT_SECRET` | Production | Supabase JWT secret (Project Settings, API) used to verify sign-in tokens |
+| `DATABASE_URL` | No | Supabase Postgres connection string. If empty, the app uses a local SQLite file |
+| `ADMIN_TOKEN` | No | Secret that protects the admin and maintenance endpoints |
+| `ADMIN_USER_IDS` | No | Comma-separated user ids allowed to use admin endpoints |
+
+Frontend (`frontend/.env`, or Vercel Environment Variables):
+
+| Variable | Required | Description |
+|---|---|---|
+| `VITE_API_URL` | Production | URL of the Render backend (blank locally: Vite proxies `/api`) |
+| `VITE_SUPABASE_URL` | No | Supabase project URL (a built-in fallback exists) |
+| `VITE_SUPABASE_ANON_KEY` | No | Supabase publishable key (a built-in fallback exists) |
+
+Never commit a real `.env` file. It is gitignored.
 
 ---
 
@@ -120,13 +140,8 @@ Full step-by-step in [DEPLOY.md](DEPLOY.md).
 - Backend → [Render](https://render.com) (Docker, Standard plan — 2 GB RAM needed for FinBERT)
 - Frontend → [Vercel](https://vercel.com) (free, auto-detects Vite)
 
-```bash
-# After any change
-git add -A
-git commit -m "your message"
-git push
-# Render and Vercel redeploy automatically
-```
+After a change: commit it, push to `main`, and Render and Vercel redeploy
+automatically. See [HANDOVER.md](HANDOVER.md) for who owns which account.
 
 ---
 

@@ -45,6 +45,13 @@ def ok(cond, label, detail=""):
 
 import db                                   # noqa: E402
 import account_deletion as ad               # noqa: E402
+import auth                                 # noqa: E402
+
+# Deletion now refuses unless token verification is configured (27 Nov 2026).
+# Offline there is no SUPABASE_URL / SUPABASE_JWT_SECRET, so stand it in here;
+# section 3 checks the refusal with it switched off.
+_real_verification_configured = auth._verification_configured
+auth._verification_configured = lambda: True
 
 A, B = "11111111-aaaa-4aaa-8aaa-111111111111", "22222222-bbbb-4bbb-8bbb-222222222222"
 
@@ -119,6 +126,14 @@ ok(_alert_rows(B) == 1, "B's alert history remains")
 print("\n3. ANONYMOUS, UNVERIFIED AND UNCONFIRMED CALLS ARE REFUSED")
 for uid in ("public", f"unverified:{B}", ""):
     ok("error" in ad.delete_account(uid), f"delete_account({uid!r}) refused")
+# Without verification the id is the token's UNVERIFIED sub, so a forged token
+# could name B. Deletion must fail closed then.
+auth._verification_configured = lambda: False
+ok("error" in ad.delete_account(B), "delete_account(B) refused while verification is not configured")
+auth._verification_configured = _real_verification_configured
+ok(ad.deletable(B) == _real_verification_configured(),
+   "deletable() follows the real verification setting")
+auth._verification_configured = lambda: True
 conn = db.get_conn()
 ok(conn.execute("SELECT COUNT(*) FROM watchlist WHERE user_id = ?", (B,)).fetchone()[0] == 1,
    "B still intact after refused calls")

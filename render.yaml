@@ -7,7 +7,7 @@
 ##        GMAIL_ADDRESS       = (optional, for email alerts)
 ##        GMAIL_APP_PASSWORD  = (optional)
 ##   2. In the quant-india-frontend service → Environment:
-##        VITE_API_URL        = https://quant-india-backend.onrender.com    ← your real backend URL
+##        VITE_API_URL        = https://quant-india.onrender.com    ← your real backend URL
 ##
 ## NOTE: FinBERT needs ~1.5 GB RAM; the Standard plan (2 GB) is the minimum.
 ## NOTE: The persistent disk keeps the SQLite database (watchlist, portfolio,
@@ -45,7 +45,7 @@ services:
     staticPublishPath: dist
     envVars:
       - key: VITE_API_URL
-        sync: false           # set to https://quant-india-backend.onrender.com
+        sync: false           # set to https://quant-india.onrender.com
     routes:
       - type: rewrite
         source: /*
