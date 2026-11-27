@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { getFactorEvidence } from '../api'
 import Spinner from './Spinner'
+import { LoadError } from './LoadState'
 import { EVIDENCE_CLASS } from '../evidenceStatus'
 
 /**
@@ -32,7 +33,7 @@ const STATUS = {
 }
 
 export default function FactorEvidence() {
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['factorEvidence'],
     queryFn: () => getFactorEvidence(false),
     staleTime: 30 * 60 * 1000,
@@ -40,7 +41,20 @@ export default function FactorEvidence() {
   })
 
   if (isLoading) return <div className="card"><Spinner size="sm" /></div>
-  if (!data?.factors) return null
+  // Advanced > Validation opens with this table. One timeout used to remove
+  // it without a word (27 Nov 2026), and the page then read as if the silent
+  // factors had passed something, the very overclaim the table exists to stop.
+  if (!data?.factors) {
+    return (
+      <div className="card space-y-3">
+        <h2 className="font-semibold text-sm">What we actually know about each factor</h2>
+        <LoadError error={isError ? error : data?.error} onRetry={refetch} retrying={isFetching}>
+          Couldn&apos;t load the evidence for each factor. Until it loads, read no factor
+          on this page as tested.
+        </LoadError>
+      </div>
+    )
+  }
 
   return (
     <div className="card space-y-3">

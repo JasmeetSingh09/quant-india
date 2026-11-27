@@ -1,5 +1,8 @@
+import { useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { compareStrategies, getPortfolio } from '../api'
+import { compareBody, portfolioBasket } from '../lib/portfolioWeights'
+import { LoadError } from './LoadState'
 import Spinner from './Spinner'
 import { InfoTip } from './Term'
 
@@ -16,21 +19,32 @@ import { InfoTip } from './Term'
  * everything in view.
  */
 const num = (v, d = 2) => v == null ? '—' : Number(v).toFixed(d)
+const names = tickers => tickers.map(t => String(t).replace('.NS', '')).join(', ')
 
 export default function StrategyCompare({ tickers: propTickers, currentWeights: propWeights }) {
   const run = useMutation({ mutationFn: compareStrategies })
 
   // Mounted as a bare tab with no props, so it sources the portfolio itself.
   // Props still win when something else wants to compare a different basket.
-  const { data: pf, isLoading: pfLoading } = useQuery({
+  const { data: pf, isLoading: pfLoading, isError: pfFailed, error: pfError,
+          refetch: pfRefetch, isFetching: pfFetching } = useQuery({
     queryKey: ['portfolio'], queryFn: getPortfolio, enabled: !propTickers,
   })
-  const holdings = pf?.holdings || []
-  const tickers = propTickers || holdings.map(h => h.ticker)
-  const total = Number(pf?.total_current_value) || 0
-  const currentWeights = propWeights || (total > 0
-    ? Object.fromEntries(holdings.map(h => [h.ticker, (h.current_value / total) * 100]))
-    : null)
+  // A failed load read as an empty portfolio: "Needs at least 3 holdings ...
+  // (has 0)" (review round 2, 27 Nov 2026).
+  const pfMissing = !propTickers && pfFailed && !pf
+  // A holding with no live price has current_value null. It used to go out as
+  // 0% (null / total is 0), so "Your portfolio" measured a portfolio the user
+  // does not hold; now no current weights are sent, the server leaves that row
+  // out, and the note below names the holding (review round 2, 27 Nov 2026).
+  // compareBody leaves the key out rather than sending null, which the server
+  // refused with a 422 for the whole comparison (review round 3).
+  const basket = portfolioBasket(propTickers ? null : pf)
+  const tickers = propTickers || basket.tickers
+  const currentWeights = propWeights || basket.weights
+  const unpriced = propTickers || propWeights ? [] : basket.unpriced
+  // The holdings that had no price when Compare was pressed, for the results.
+  const [leftOut, setLeftOut] = useState([])
 
   const enough = (tickers || []).length >= 3
 
@@ -63,15 +77,31 @@ export default function StrategyCompare({ tickers: propTickers, currentWeights: 
                 {tickers.map(t => String(t).replace('.NS', '')).join(' · ')}
               </div>
             )}
+            {unpriced.length > 0 && (
+              <p className="mt-1 text-amber-400">
+                No live price for {names(unpriced)} just now, so today&apos;s weights are
+                unknown. The &quot;Your portfolio&quot; row will be left out rather than
+                count {unpriced.length === 1 ? 'it' : 'them'} as 0%.
+              </p>
+            )}
           </div>
-          <button onClick={() => run.mutate({ tickers, current_weights: currentWeights })}
-                  disabled={run.isPending || pfLoading || !enough}
-                  className="btn-ghost text-xs">
-            {run.isPending ? 'Measuring…'
-              : pfLoading ? 'Loading your saved Portfolio…'
-              : enough ? `Compare methods on these ${tickers.length}`
-              : `Needs at least 3 holdings in your saved Portfolio (has ${tickers?.length || 0})`}
-          </button>
+          {pfMissing ? (
+            <LoadError error={pfError} onRetry={pfRefetch} retrying={pfFetching}>
+              Couldn&apos;t load your saved Portfolio, so there is nothing to compare yet.
+            </LoadError>
+          ) : (
+            <button onClick={() => {
+                      setLeftOut(currentWeights ? [] : unpriced)
+                      run.mutate(compareBody(tickers, currentWeights))
+                    }}
+                    disabled={run.isPending || pfLoading || !enough}
+                    className="btn-ghost text-xs">
+              {run.isPending ? 'Measuring…'
+                : pfLoading ? 'Loading your saved Portfolio…'
+                : enough ? `Compare methods on these ${tickers.length}`
+                : `Needs at least 3 different stocks in your saved Portfolio (has ${tickers?.length || 0})`}
+            </button>
+          )}
         </>
       )}
 
@@ -80,6 +110,12 @@ export default function StrategyCompare({ tickers: propTickers, currentWeights: 
 
       {run.data && (
         <>
+          {leftOut.length > 0 && (
+            <p className="text-[11px] text-amber-400 leading-relaxed">
+              No &quot;Your portfolio&quot; row: {names(leftOut)} had no live price, so
+              today&apos;s weights were unknown.
+            </p>
+          )}
           <div className="table-wrap">
             <table className="w-full text-sm min-w-[44rem]">
               <thead>

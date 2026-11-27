@@ -179,8 +179,10 @@ export default function RiskLab() {
         </div>
       </div>
 
-      {/* ── Risk Decomposition ── */}
-      {(decomp.isPending || rd) && (
+      {/* ── Risk Decomposition ── Also shown when it failed: the card used to
+          appear only while pending or with a result, so its own error line
+          could never be seen (27 Nov 2026). */}
+      {(decomp.isPending || decomp.isError || rd) && (
         <div className="card space-y-3">
           <div>
             <h2 className="font-semibold">Risk Decomposition</h2>

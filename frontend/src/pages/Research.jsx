@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { getSentimentAlpha, getMeanReversion, runMomentumStudy, runCorrelation } from '../api'
 import Spinner from '../components/Spinner'
+import { LoadError } from '../components/LoadState'
 import { FlaskConical, CheckCircle, XCircle } from 'lucide-react'
 
 function StudyResult({ data }) {
@@ -127,8 +128,13 @@ export default function Research() {
     if (study === 'corr')      corrMut.mutate({ tickers })
   }
 
-  const isLoading = sentMut.isPending || momMut.isPending || revMut.isPending || corrMut.isPending
-  const result    = sentMut.data || momMut.data || revMut.data || corrMut.data
+  // Read from the selected study only (27 Nov 2026). The result was the first
+  // of the four that had data, and switching cleared only two of them, so after
+  // a Mean Reversion run the Diversification study kept showing the Mean
+  // Reversion result. A failed run showed "Select a study and click Run".
+  const current   = { sentiment: sentMut, momentum: momMut, reversion: revMut, corr: corrMut }[study]
+  const isLoading = current.isPending
+  const result    = current.data
 
   return (
     <div className="p-4 sm:p-6 space-y-6">
@@ -150,7 +156,7 @@ export default function Research() {
                 <label key={s.id} className={`flex items-start gap-3 p-3 rounded-lg cursor-pointer transition-colors ${
                   study===s.id ? 'bg-green-900/20 border border-green-700' : 'bg-gray-800 border border-transparent hover:bg-gray-750'
                 }`}>
-                  <input type="radio" checked={study===s.id} onChange={() => { setStudy(s.id); sentMut.reset?.(); momMut.reset?.() }} className="mt-0.5 accent-green-500" />
+                  <input type="radio" checked={study===s.id} onChange={() => { setStudy(s.id); sentMut.reset?.(); momMut.reset?.(); revMut.reset?.(); corrMut.reset?.() }} className="mt-0.5 accent-green-500" />
                   <div>
                     <p className="text-sm font-medium">{s.label}</p>
                     <p className="text-xs text-gray-500">{s.desc}</p>
@@ -190,6 +196,12 @@ export default function Research() {
         <div className="col-span-2">
           {isLoading ? (
             <div className="card"><Spinner /></div>
+          ) : current.isError ? (
+            <LoadError error={current.error} onRetry={run}>
+              {/* Not "try again in a minute": the reason under it is often
+                  lasting, e.g. a 400 for a ticker with too little data. */}
+              This study couldn't run.
+            </LoadError>
           ) : result ? (
             <StudyResult data={result} />
           ) : (

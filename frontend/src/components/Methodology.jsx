@@ -16,12 +16,26 @@ import { Info, ChevronDown } from 'lucide-react'
  */
 export default function Methodology({ tool }) {
   const [open, setOpen] = useState(false)
-  const { data } = useQuery({
+  const { data, isError, refetch, isFetching } = useQuery({
     queryKey: ['methodology', tool],
     queryFn: () => getMethodology(tool),
     staleTime: 24 * 60 * 60 * 1000,
     retry: false,
   })
+  // A failed fetch dropped this panel without a word (27 Nov 2026), and with
+  // it "what this does not tell you", the part a reader is least likely to
+  // work out alone. One quiet line says it is missing.
+  if (isError && !data) {
+    return (
+      <p className="border-t border-gray-800 pt-3 text-xs text-gray-500">
+        Couldn&apos;t load the method notes, including what this does not tell you.{' '}
+        <button type="button" onClick={() => refetch()} disabled={isFetching}
+                className="underline underline-offset-2 hover:text-gray-300 disabled:opacity-50">
+          {isFetching ? 'Trying…' : 'Try again'}
+        </button>
+      </p>
+    )
+  }
   if (!data || data.error) return null
 
   return (

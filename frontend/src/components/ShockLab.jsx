@@ -3,6 +3,7 @@ import { useQuery, useMutation } from '@tanstack/react-query'
 import { shockPortfolio, shockPresets, multiShock } from '../api'
 import Spinner from './Spinner'
 import { InfoTip } from './Term'
+import { LoadError, LoadEmpty } from './LoadState'
 
 /**
  * ShockLab — "what happens to me if X falls 20%?"
@@ -59,6 +60,17 @@ export default function ShockLab({ holdings, initialValue = 100000 }) {
 
       <div className="flex flex-wrap gap-1.5">
         {presets.isPending && <Spinner size="sm" />}
+        {/* A failed presets call left this card a heading over nothing, with
+            no event to press and no word why (27 Nov 2026). */}
+        {presets.isError && !presets.data && (
+          <LoadError className="w-full" error={presets.error} onRetry={presets.refetch}
+                     retrying={presets.isFetching}>
+            Couldn&apos;t load the events to test for these holdings.
+          </LoadError>
+        )}
+        {presets.data && !presets.data.presets?.length && (
+          <LoadEmpty>No events to test for these holdings.</LoadEmpty>
+        )}
         {(presets.data?.presets || []).map(p => (
           <button key={p.key} onClick={() => fire(p)}
                   disabled={run.isPending}

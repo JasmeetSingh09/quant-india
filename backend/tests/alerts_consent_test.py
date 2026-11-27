@@ -158,7 +158,9 @@ for bad in (0, -5):
                     headers=bearer(token("u-alice")))
     ok(r.status_code == 422, f"POST /watchlist/add with price_alert_pct={bad} is refused (422)", r.status_code)
 r = client.post("/watchlist/add", json={"ticker": "INFY.NS", "price_alert_pct": 0})
-ok(r.status_code == 422, "the anonymous public list cannot store a 0% threshold either", r.status_code)
+# 401 since 27 Nov 2026: the anonymous public list cannot be written at all
+# (require_user_id, wrong-input or not); user_write_auth_test.py covers it.
+ok(r.status_code == 401, "the anonymous public list cannot store a 0% threshold (or anything)", r.status_code)
 
 print("\n3. THE ALERTS JOB: OPTED-IN, VERIFIED RECIPIENTS ONLY, OWN WATCHLIST")
 WATCHLISTS = {

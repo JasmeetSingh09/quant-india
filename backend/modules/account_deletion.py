@@ -5,9 +5,11 @@ India's DPDP Act 2023 gives a user the right to have their personal data erased.
 Before this module the app had no way to do that: a user could sign out, but
 their portfolios, watchlist, theses, simulations and email address stayed.
 
-What is deleted: every row keyed by the user's id in the tables below, then the
-Supabase sign-in record itself (auth.users), all in ONE transaction, so a
-failure part-way leaves nothing half-deleted.
+What is deleted: every row keyed by the user's id in the tables below, and
+every row keyed by "unverified:<id>" (what the user saved while their sign-in
+could not be verified, see delete_account), then the Supabase sign-in record
+itself (auth.users), all in ONE transaction, so a failure part-way leaves
+nothing half-deleted.
 
 Also deleted, after the transaction: the alerts job's per-user history in the
 server's local SQLite file (alerts.alert_log_user, see alerts.forget_user).
@@ -23,7 +25,6 @@ What is kept, and why:
 from __future__ import annotations
 
 from db import get_conn, IS_POSTGRES
-from auth import PUBLIC_USER
 
 # (table, WHERE clause). Children before parents: thesis_revisions is reached
 # through theses, so it must go first. There are no foreign keys in public
@@ -53,25 +54,59 @@ def _existing_tables(conn) -> set[str]:
     return {r[0] for r in rows}
 
 
-def deletable(user_id: str) -> bool:
-    """Only a verified, signed-in user can delete. 'public' is the shared
+# What a refused deletion says, where the general wording (auth.REFUSALS, which
+# talks about saving) would not fit. Until 27 Nov 2026 every refusal said
+# "Sign in to delete your account.", even when the cause was this server having
+# no token verification configured, which no amount of signing in can fix
+# (wrap-up review).
+_DELETE_REFUSALS = {
+    "not_configured": (503, "Account deletion is unavailable: this server is not fully "
+                            "set up to verify sign-ins. Please contact support."),
+    "anonymous": (401, "Sign in to delete your account."),
+    "cannot_check": (503, "Account deletion is unavailable: this server cannot check "
+                          "this kind of sign-in yet. Please contact support."),
+}
+
+
+def refusal(user_id: str, authorization=None) -> tuple[int, str] | None:
+    """(HTTP status, message) when this caller may not delete; None when they may.
+
+    Only a verified, signed-in user can delete. 'public' is the shared
     anonymous bucket, and an 'unverified:' id came from a token that failed
     verification, so neither may erase anything.
 
     Also refused while token verification is not configured (neither
     SUPABASE_JWT_SECRET nor SUPABASE_URL set): auth then falls back to the
     UNVERIFIED `sub`, so a forged token could name any user and erase their
-    account, sign-in record included. Fails closed (wrap-up review, 27 Nov 2026)."""
+    account, sign-in record included. Fails closed (wrap-up review, 27 Nov 2026).
+    `authorization` (the raw header) only refines the reason given."""
     import auth
-    if not auth._verification_configured():
-        return False
-    return bool(user_id) and user_id != PUBLIC_USER and not user_id.startswith("unverified:")
+    problem = auth.identity_problem(user_id, authorization)
+    if problem is None:
+        return None
+    return _DELETE_REFUSALS.get(problem) or auth.REFUSALS[problem]
 
 
-def delete_account(user_id: str) -> dict:
-    """Erase the user's rows and sign-in record. Returns per-table counts."""
-    if not deletable(user_id):
-        return {"error": "Sign in to delete your account."}
+def deletable(user_id: str) -> bool:
+    """True only for a verified, signed-in user on a server that verifies tokens."""
+    return refusal(user_id) is None
+
+
+def delete_account(user_id: str, authorization=None) -> dict:
+    """Erase the user's rows and sign-in record. Returns per-table counts, or
+    {"error", "status"} when refused (see refusal)."""
+    why = refusal(user_id, authorization)
+    if why:
+        return {"error": why[1], "status": why[0]}
+    # Rows saved while this user's token could not be verified are stored under
+    # "unverified:<id>" (auth._decode), out of sight once it verifies. On the
+    # production image that can be every ES256 sign-in until `cryptography` is
+    # installed, so without this an erasure reported "deleted" while those
+    # holdings, theses and simulations stayed (wrap-up review round 2,
+    # 27 Nov 2026). They carry this user's id, so they go too; only the verified
+    # owner of <id> ever gets this far, so nobody else's rows can be reached.
+    from auth import UNVERIFIED_PREFIX
+    ids = (user_id, f"{UNVERIFIED_PREFIX}{user_id}")
     conn = get_conn()
     try:
         present = _existing_tables(conn)
@@ -79,8 +114,10 @@ def delete_account(user_id: str) -> dict:
         for table, where in USER_TABLES:
             if table not in present:
                 continue
-            cur = conn.execute(f"DELETE FROM {table} WHERE {where}", (user_id,))
-            counts[table] = cur.rowcount
+            counts[table] = 0
+            for uid in ids:
+                cur = conn.execute(f"DELETE FROM {table} WHERE {where}", (uid,))
+                counts[table] += max(cur.rowcount, 0)
         # The sign-in record. The backend connects as the database owner, which
         # may delete from auth.users; Supabase removes sessions and identities
         # with it. SQLite (local dev) has no auth schema.

@@ -35,15 +35,30 @@ const LABEL_MAP = {
 }
 
 export default function SignalTrackRecord({ signal, compact = false }) {
-  const { data } = useQuery({
+  const { data, isError, refetch, isFetching } = useQuery({
     queryKey: ['marketValidation'],
     queryFn: () => getMarketValidation(21),
     staleTime: 6 * 60 * 60 * 1000,
     retry: false,
   })
 
-  if (!signal || !data?.available) return null
   const want = LABEL_MAP[String(signal).toUpperCase()] || signal
+  // A failed fetch used to look the same as "no track record" (27 Nov 2026).
+  if (signal && isError && !data && !compact) {
+    return (
+      <div className="card-sm">
+        <p className="stat-label">Track record — {want}</p>
+        <p className="text-xs text-gray-400 mt-1">
+          Couldn&apos;t load the track record.{' '}
+          <button type="button" onClick={() => refetch()} disabled={isFetching}
+                  className="underline underline-offset-2 hover:text-gray-200 disabled:opacity-50">
+            {isFetching ? 'Trying…' : 'Try again'}
+          </button>
+        </p>
+      </div>
+    )
+  }
+  if (!signal || !data?.available) return null
   const row = (data.by_signal_bucket || []).find(b => b.group === want)
   if (!row) return null
 

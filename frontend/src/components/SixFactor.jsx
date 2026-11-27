@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { getAlphaV2 } from '../api'
 import { signalLabel, rankBadgeClass, scoreTextClass } from '../signalLabel'
 import Spinner from './Spinner'
+import { PanelError } from './LoadState'
 
 /**
  * SixFactor — the model's reasoning, readable in about fifteen seconds.
@@ -25,7 +26,7 @@ const TONE = v =>
 export default function SixFactor({ ticker }) {
   const [openFactor, setOpenFactor] = useState(null)
 
-  const { data, isLoading, isError } = useQuery({
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['alphaV2', ticker],
     queryFn: () => getAlphaV2(ticker),
     staleTime: 15 * 60 * 1000,
@@ -33,7 +34,14 @@ export default function SixFactor({ ticker }) {
   })
 
   if (isLoading) return <div className="card"><Spinner size="sm" /></div>
-  if (isError || !data || data.error) return null
+  if (isError && !data) {
+    return (
+      <PanelError title="Five-factor view" error={error} onRetry={refetch} retrying={isFetching}>
+        Couldn&apos;t load the five-factor view.
+      </PanelError>
+    )
+  }
+  if (!data || data.error) return null
 
   const e = data.explanation
   if (!e?.rows?.length) return null

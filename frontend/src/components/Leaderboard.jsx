@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { getLeaderboard } from '../api'
 import { Trophy, ChevronDown, ChevronRight } from 'lucide-react'
+import { PanelError } from './LoadState'
 
 const medal = r => r === 1 ? 'text-yellow-400' : r === 2 ? 'text-gray-300' : r === 3 ? 'text-amber-600' : 'text-gray-600'
 
@@ -17,7 +18,7 @@ const medal = r => r === 1 ? 'text-yellow-400' : r === 2 ? 'text-gray-300' : r =
  */
 export default function Leaderboard({ n = 5 }) {
   const [open, setOpen] = useState(null)
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['leaderboard', n],
     queryFn: () => getLeaderboard(n),
     staleTime: 10 * 60 * 1000,
@@ -27,6 +28,13 @@ export default function Leaderboard({ n = 5 }) {
   // Held at its loaded height while loading, so the dashboard below it does
   // not jump when it arrives (18 Nov 2026, measured 390/640/768/1024+ px).
   if (isLoading) return <div aria-busy="true" className="card min-h-[466px] sm:min-h-[457px] md:min-h-[441px] lg:min-h-[417px]" />
+  if (isError && !data) {
+    return (
+      <PanelError title="Best paper portfolios" error={error} onRetry={refetch} retrying={isFetching}>
+        Couldn&apos;t load the leaderboard.
+      </PanelError>
+    )
+  }
   if (rows.length === 0) return null
 
   return (

@@ -2,23 +2,45 @@
 auth.py — Supabase JWT verification for per-user data.
 
 A FastAPI dependency `current_user_id` reads the `Authorization: Bearer <token>` header,
-verifies the Supabase-issued JWT locally (HS256 with the project's JWT secret), and
-returns the user's id (the token's `sub`). If there is no/invalid token, it returns the
-shared sentinel "public" — so the app keeps working for anonymous users (everyone shares
-the "public" data), and only signed-in users get their own.
+verifies the Supabase-issued JWT locally (HS256 with the project's JWT secret, or
+ES256/RS256 through the project's JWKS), and returns the user's id (the token's `sub`).
+With no token it returns the shared sentinel "public"; a token that fails verification
+gives "unverified:<sub>". Reads accept both, so anonymous visitors still see the shared
+"public" data.
 
-Setup: set SUPABASE_JWT_SECRET on the backend (Supabase → Settings → API → JWT Secret).
-If it is not set, auth is effectively disabled and everyone is "public" (safe default).
+Writes are stricter (wrap-up review, 27 Nov 2026). Every route that stores, changes or
+deletes a user's own data takes `require_user_id` instead: 401 for "public" (before, any
+API caller could fill or empty the shared anonymous bucket) and for a token this server
+could check that failed (forged, expired, wrong audience), 503 while the key server
+cannot be reached. A limit in the server's own setup refuses nothing: a token it cannot
+check (ES256 without `cryptography`, as on the production image) still saves under its
+"unverified:" id, as before. See WRITE_REFUSED.
+
+Setup: set SUPABASE_JWT_SECRET and SUPABASE_URL on the backend (Supabase → Settings →
+API). With neither set, users are told apart only by unverified token claims (a
+stopgap, kept for local development), and e-mail and account deletion are switched off.
 """
 
 import hmac
 import os
 import time
-from fastapi import Header, HTTPException
+from fastapi import Depends, Header, HTTPException
 from bounded_cache import BoundedCache
 
 _JWT_SECRET = os.getenv("SUPABASE_JWT_SECRET", "").strip()
 PUBLIC_USER = "public"
+# The prefix _decode gives a token that failed verification. No verified id
+# ever carries it, so such a caller can never address a verified user's rows.
+UNVERIFIED_PREFIX = "unverified:"
+
+# Supabase puts aud "authenticated" in every user access token: it is the
+# auth server's default audience, given to each account at sign-up, and this
+# app never asks for another. The project's anon and service-role keys and
+# Storage signed URLs are signed with the same secret but carry no aud. The
+# audience was decoded but not checked (verify_aud off) until 27 Nov 2026
+# (wrap-up review); now only a user session token is accepted as one. Those
+# other tokens have no `sub` either, so no user was ever misnamed by them.
+AUDIENCE = "authenticated"
 
 try:
     import jwt  # PyJWT
@@ -62,6 +84,34 @@ def _jwks_client():
         return None
 
 
+_ASYMMETRIC_ALGS = ("ES256", "RS256")
+
+
+def _asymmetric_supported() -> bool:
+    """
+    Whether PyJWT can check ES256/RS256 signatures in this process. It needs the
+    `cryptography` package; without it every JWKS check fails, whatever the token.
+    The production image does not install it (it is not in
+    requirements-production-locked-2026-10-06.txt; checked 27 Nov 2026), so
+    there only tokens signed with the HS256 secret can verify. Reported on / so
+    that is visible rather than discovered.
+
+    Installing it is not a free fix on a server people already use: ES256 users
+    then verify under their bare `sub`, and what they saved as "unverified:<sub>"
+    stops showing, with nothing to move it (ID_CHANGE_CAVEAT).
+    """
+    try:
+        from jwt.algorithms import has_crypto
+    except Exception:
+        return False
+    return bool(has_crypto)
+
+
+def _verify(token: str, key, algorithms: list) -> dict:
+    """The one place a signature, the expiry and the audience are checked."""
+    return jwt.decode(token, key, algorithms=algorithms, audience=AUDIENCE)
+
+
 def _decode_payload(token: str) -> dict | None:
     """Verify against the legacy HS256 secret first, then the project's JWKS."""
     if not (jwt and token):
@@ -69,10 +119,7 @@ def _decode_payload(token: str) -> dict | None:
 
     if _JWT_SECRET:
         try:
-            return jwt.decode(
-                token, _JWT_SECRET, algorithms=["HS256"],
-                audience="authenticated", options={"verify_aud": False},
-            )
+            return _verify(token, _JWT_SECRET, ["HS256"])
         except Exception:
             pass      # may simply be an asymmetric token — try JWKS below
 
@@ -80,10 +127,7 @@ def _decode_payload(token: str) -> dict | None:
     if client:
         try:
             key = client.get_signing_key_from_jwt(token).key
-            return jwt.decode(
-                token, key, algorithms=["ES256", "RS256"],
-                audience="authenticated", options={"verify_aud": False},
-            )
+            return _verify(token, key, list(_ASYMMETRIC_ALGS))
         except Exception:
             return None
     return None
@@ -101,8 +145,7 @@ def verify_status(token: str) -> tuple[str, dict | None]:
         return ("invalid", None)
     if _JWT_SECRET:
         try:
-            return ("ok", jwt.decode(token, _JWT_SECRET, algorithms=["HS256"],
-                                     audience="authenticated", options={"verify_aud": False}))
+            return ("ok", _verify(token, _JWT_SECRET, ["HS256"]))
         except Exception:
             pass
     client = _jwks_client()
@@ -116,8 +159,7 @@ def verify_status(token: str) -> tuple[str, dict | None]:
             return ("unavailable", None)
         return ("invalid", None)
     try:
-        return ("ok", jwt.decode(token, key, algorithms=["ES256", "RS256"],
-                                 audience="authenticated", options={"verify_aud": False}))
+        return ("ok", _verify(token, key, list(_ASYMMETRIC_ALGS)))
     except Exception:
         return ("invalid", None)
 
@@ -167,7 +209,7 @@ def _decode(token: str) -> str | None:
     # privacy bug we are fixing. Namespacing keeps them separated AND means a
     # forged token can never address a verified user's rows, since no verified
     # id ever carries this prefix.
-    return f"unverified:{sub}"
+    return f"{UNVERIFIED_PREFIX}{sub}"
 
 
 def _bearer(authorization: str | None) -> str | None:
@@ -177,7 +219,9 @@ def _bearer(authorization: str | None) -> str | None:
 
 
 def current_user_id(authorization: str | None = Header(default=None)) -> str:
-    """FastAPI dependency → the signed-in user's id, or 'public' if anonymous.
+    """FastAPI dependency → the signed-in user's id, or 'public' if anonymous
+    ('unverified:<sub>' for a token that fails verification). For READS only;
+    a route that writes the caller's data takes require_user_id.
 
     Usage:
         @app.get("/watchlist")
@@ -186,6 +230,122 @@ def current_user_id(authorization: str | None = Header(default=None)) -> str:
     """
     uid = _decode(_bearer(authorization))
     return uid or PUBLIC_USER
+
+
+# Why a caller may not change stored data, as (HTTP status, detail): one table,
+# so every write route says the same thing for the same cause (wrap-up review,
+# 27 Nov 2026). 401 when the caller can fix it by signing in; 503 when the
+# server is the cause, where "sign in again" would only send people in circles.
+REFUSALS = {
+    "anonymous": (401, "Sign in to save or change your data."),
+    "check_unavailable": (503, "Your sign-in could not be checked just now. "
+                               "Please try again in a minute."),
+    "unverified": (401, "Your sign-in could not be verified. Sign out, sign in "
+                        "again and retry."),
+}
+
+# The identity problems that stop a write: no sign-in at all, a token this
+# server could check that failed, and a key server that cannot be reached just
+# now (a write then would land under "unverified:<sub>", out of the user's
+# sight once the check works again).
+#
+# The other two are limits of this server's own setup, which the caller cannot
+# fix and the server cannot tell apart from a real user:
+#   "not_configured"  neither SUPABASE_URL nor SUPABASE_JWT_SECRET is set (local
+#                     development, or a deploy that forgot them): every caller
+#                     is told apart by the token's unverified `sub`, the
+#                     documented stopgap;
+#   "cannot_check"    e.g. an ES256 token on a server without `cryptography`.
+#                     That is the production image (no `cryptography` in
+#                     requirements-production-locked-2026-10-06.txt), and the
+#                     project moved to asymmetric signing keys in August, so it
+#                     can issue ES256 tokens (ca8d078): every signed-in user
+#                     there may be "unverified:<sub>".
+# This branch first refused both with a 503, which would have stopped every save
+# for every user on deploy (review round 2, 27 Nov 2026). Their writes go where
+# they always went, to the same id their reads use; GET / names the gap
+# (auth.warning), and account deletion and e-mail stay closed to them.
+WRITE_REFUSED = ("anonymous", "unverified", "check_unavailable")
+
+
+def _checkable_here(token: str) -> bool:
+    """
+    Could this server verify a token signed the way this one says it is?
+
+    False means a failed check says nothing about the token: an HS256 token
+    with no secret configured, or an ES256/RS256 one with no SUPABASE_URL or no
+    `cryptography` (see _asymmetric_supported). That is the server's setup to
+    fix, never the caller's sign-in: writes still go through under the
+    "unverified:" id (WRITE_REFUSED), and account deletion says it is
+    unavailable (503) instead of "sign in again".
+    """
+    try:
+        alg = jwt.get_unverified_header(token).get("alg")
+    except Exception:
+        return True                 # not even a JWT: an invalid token
+    if alg == "HS256":
+        return bool(_JWT_SECRET)
+    if alg in _ASYMMETRIC_ALGS:
+        return bool(_SUPABASE_URL) and _asymmetric_supported()
+    return True                     # an algorithm never accepted: invalid
+
+
+def identity_problem(user_id, authorization=None) -> str | None:
+    """
+    Why this caller is not a verified, signed-in user, or None when they are.
+    `authorization` (the raw header, optional) only refines WHY an "unverified:"
+    id failed; it never makes a caller acceptable.
+
+      "anonymous"          no sign-in at all ("public"), whatever the setup
+      "not_configured"     this server verifies nothing; every id is a raw `sub`
+      "cannot_check"       a kind of token this server cannot verify
+      "check_unavailable"  the key server could not be reached just now
+      "unverified"         a token this server could check, and it failed
+
+    Each caller decides which of these it refuses: writes (WRITE_REFUSED) only
+    the ones the caller is the cause of; account deletion, which also erases
+    the sign-in record, every one of them (account_deletion.refusal).
+    """
+    if not isinstance(user_id, str) or not user_id or user_id == PUBLIC_USER:
+        return "anonymous"
+    if not _verification_configured():
+        return "not_configured"
+    if user_id.startswith(UNVERIFIED_PREFIX):
+        token = _bearer(authorization) if isinstance(authorization, str) else None
+        if token:
+            if not _checkable_here(token):
+                return "cannot_check"
+            if verify_status(token)[0] == "unavailable":
+                return "check_unavailable"
+        return "unverified"
+    return None
+
+
+def require_user_id(user_id: str = Depends(current_user_id),
+                    authorization: str | None = Header(default=None)) -> str:
+    """
+    FastAPI dependency for every route that stores, changes or deletes the
+    caller's own data (watchlist, portfolio, simulations, saved portfolios,
+    theses, share links, e-mail and alert opt-outs). Returns the caller's id,
+    the same one its reads use; raises with REFUSALS' status and detail for
+    the problems in WRITE_REFUSED.
+
+    current_user_id still answers reads, so the anonymous "public" data stays
+    readable; it just can no longer be written by any API caller, and a token
+    this server can check but that fails (a forged one, say) can no longer
+    write under an "unverified:" id (wrap-up review, 27 Nov 2026). The
+    frontend only offers these actions to signed-in users.
+
+    An opt-out goes through on "not_configured" like any other write: the mail
+    jobs keep mailing earlier opt-ins whatever the setup, so refusing the
+    opt-out there left people unable to stop it. At worst a forged token
+    unsubscribes somebody.
+    """
+    problem = identity_problem(user_id, authorization)
+    if problem in WRITE_REFUSED:
+        status, detail = REFUSALS[problem]
+        raise HTTPException(status_code=status, detail=detail)
+    return user_id
 
 
 def current_user_email(authorization: str | None = Header(default=None)) -> str | None:
@@ -420,6 +580,20 @@ def auth_enabled() -> bool:
     return bool(_JWT_SECRET and jwt)
 
 
+# Said with every warning below, because each warning points at a fix (set the
+# secret or SUPABASE_URL, install `cryptography`) that changes those users' id:
+# their tokens then verify, _decode returns the bare `sub`, and the rows saved
+# under "unverified:<sub>" stop showing. Nothing migrates them, on purpose: a
+# token that could not be checked may have been forged, so which of those rows
+# to move is the owner's call (review round 2, 27 Nov 2026). Account deletion
+# already erases both ids (account_deletion.delete_account).
+ID_CHANGE_CAVEAT = (
+    " Once this server can verify their token, they get their plain id, and what "
+    "they saved as 'unverified:<id>' stops showing for them: nothing moves it "
+    "across. Whether to move it is the owner's decision, since a token that "
+    "could not be checked may have been forged.")
+
+
 def auth_status() -> dict:
     """Surfaced on / so a misconfigured deploy is visible instead of silent.
     `admin_configured` is a yes/no only; no admin setting's value is ever shown."""
@@ -437,18 +611,51 @@ def _auth_status() -> dict:
         return {"verified": False,
                 "detail": "Neither SUPABASE_JWT_SECRET nor SUPABASE_URL is set — "
                           "users are separated by unverified token claims, which "
-                          "is a stopgap, not a security boundary.",
+                          "is a stopgap, not a security boundary. Saving still "
+                          "works that way; e-mail and account deletion are "
+                          "refused until one is set. Once one is set, a user whose "
+                          "kind of token it cannot verify is kept apart as "
+                          "'unverified:<id>', and what they saved before stops "
+                          "showing for them.",
                 "supabase_env_keys_present": seen,
                 "hint": ("No SUPABASE* variable reached the process. Check the key "
                          "spelling in Render and that the change was saved and "
                          "redeployed.") if not seen else
                         f"Found {seen} — check spelling against SUPABASE_JWT_SECRET "
                         "and SUPABASE_URL."}
-    modes = []
+    # A warning for each kind of sign-in token this server cannot verify. The
+    # project can issue either kind (ca8d078), so both gaps are named: until
+    # 27 Nov 2026 only the missing `cryptography` was, and a server with the
+    # HS256 secret but no SUPABASE_URL showed no warning at all while no ES256
+    # token could verify (wrap-up review round 2). "No auth.warning on GET /"
+    # therefore means every kind of Supabase token can be checked here.
+    modes, warnings = [], []
     if _JWT_SECRET:
         modes.append("HS256 (legacy secret)")
+    else:
+        warnings.append("HS256 sign-in tokens cannot be verified on this server: "
+                        "SUPABASE_JWT_SECRET is not set.")
     if _SUPABASE_URL:
-        modes.append("ES256/RS256 (JWKS)" if _jwks_client() else "JWKS unreachable")
-    return {"verified": True, "modes": modes,
-            "detail": "Tokens failing verification are namespaced 'unverified:' "
-                      "and can never address a verified user's data."}
+        if not _asymmetric_supported():
+            # A JWKS client can be built without `cryptography`, so this used to
+            # read "ES256/RS256 (JWKS)" while no such token could verify.
+            modes.append("ES256/RS256 (JWKS): cannot verify, 'cryptography' is not installed")
+            warnings.append("ES256/RS256 sign-in tokens cannot be verified on this server: "
+                            "PyJWT needs the 'cryptography' package, which is not installed.")
+        else:
+            modes.append("ES256/RS256 (JWKS)" if _jwks_client() else "JWKS unreachable")
+    else:
+        warnings.append("ES256/RS256 sign-in tokens cannot be verified on this server: "
+                        "SUPABASE_URL is not set.")
+    out = {"verified": bool(_JWT_SECRET) or (bool(_SUPABASE_URL) and _asymmetric_supported()),
+           "modes": modes, "audience": AUDIENCE,
+           "detail": "Tokens failing verification are namespaced 'unverified:' and can "
+                     "never address a verified user's data. One this server could check "
+                     "cannot save anything; one it cannot check still saves under that "
+                     "id, but cannot delete the account or use e-mail."}
+    if warnings:
+        out["warning"] = " ".join(warnings) + (
+            " Users signed in with such a token are kept apart as 'unverified:<id>': "
+            "they can still save, but cannot delete their account or use e-mail."
+            + ID_CHANGE_CAVEAT)
+    return out

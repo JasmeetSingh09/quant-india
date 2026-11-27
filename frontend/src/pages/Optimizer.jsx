@@ -108,6 +108,15 @@ export default function Optimizer() {
   }
 
   const isLoading = mvoMut.isPending || blMut.isPending || frontierMut.isPending || autoMut.isPending || hrpMut.isPending || rpMut.isPending || mdMut.isPending || cvarMut.isPending || regimeMut.isPending
+  // No run's failure was shown anywhere (27 Nov 2026): the spinner stopped and
+  // the results stayed empty, so a rejected ticker list, a timeout or a
+  // sign-in problem all looked like the button doing nothing. Named as in the
+  // algorithm list; each stays until that algorithm is run again, like its result.
+  const runs = [
+    ['Markowitz (classic)', mvoMut], ['Smart Diversify (HRP)', hrpMut], ['Risk Parity (ERC)', rpMut],
+    ['Max Diversification', mdMut], ['Min Tail-Risk (CVaR)', cvarMut], ['Risk-Aware (HRP)', regimeMut],
+    ['Risk-vs-Return Map', frontierMut], ['AI-Guided Mix', autoMut],
+  ]
   const mvoResult     = mvoMut.data
   const frontierResult= frontierMut.data
   const autoResult    = autoMut.data
@@ -282,6 +291,11 @@ export default function Optimizer() {
         {/* Results */}
         <div className="space-y-4">
           {isLoading && <div className="card"><Spinner /></div>}
+          {runs.filter(([, m]) => m.isError).map(([name, m]) => (
+            <p key={name} className="banner-error" role="alert">
+              {name} couldn't run: {String(m.error)}
+            </p>
+          ))}
 
           {/* Warn if any ticker was dropped for lack of price data (e.g. an
               invalid symbol like ADANI.NS — the Adani group trades as

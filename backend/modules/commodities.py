@@ -25,6 +25,7 @@ Indian NSE commodity ETFs (priced in INR):
   OILIETF.NS      — ICICI Prudential Oil ETF (tracks crude)
 """
 
+import math
 import yfinance as yf
 import pandas as pd
 from pathlib import Path
@@ -68,13 +69,28 @@ USDINR_TICKER = "INR=X"
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _get_usd_inr() -> float:
-    """Fetch current USD/INR exchange rate."""
+def _get_usd_inr() -> float | None:
+    """
+    The current USD/INR rate, or None when it could not be fetched.
+
+    Until 27 Nov 2026 a failed fetch returned a hard-coded 84.0: every rupee
+    price was then worked out from that made-up rate, and the rate itself was
+    shown as live (AGENTS.md rule 7; wrap-up review round 2). Now there is no
+    rate, so there are no rupee figures: callers send usd_inr_rate null and
+    leave out price_inr and the India estimates; the dollar quotes still show.
+    """
     try:
-        rate = yf.Ticker(USDINR_TICKER).fast_info.last_price
-        return round(float(rate), 2)
+        rate = float(yf.Ticker(USDINR_TICKER).fast_info.last_price)
     except Exception:
-        return 84.0   # fallback approximate rate
+        return None
+    return round(rate, 2) if math.isfinite(rate) and rate > 0 else None
+
+
+def _inr(usd, usd_inr):
+    """A dollar figure in rupees, or None without a rate (or a dollar figure)."""
+    if usd is None or usd_inr is None:
+        return None
+    return round(usd * usd_inr, 2)
 
 
 def _fetch_commodity_price(ticker: str) -> dict:
@@ -198,10 +214,11 @@ def get_commodity_price(commodity_key: str) -> dict:
     if meta["category"] != "india_etf":
         usd_inr = _get_usd_inr()
         output["usd_inr_rate"] = usd_inr
-        output["price_inr"]    = round(result["price"] * usd_inr, 2)
-        # Estimated Indian domestic price for gold & silver (spot + duty + GST)
-        if meta["category"] == "precious_metals" and spot_oz:
-            output["india"] = india_estimate_per_10g(spot_oz, usd_inr)
+        if usd_inr is not None:
+            output["price_inr"] = _inr(result["price"], usd_inr)
+            # Estimated Indian domestic price for gold & silver (spot + duty + GST)
+            if meta["category"] == "precious_metals" and spot_oz:
+                output["india"] = india_estimate_per_10g(spot_oz, usd_inr)
 
     return output
 
@@ -227,8 +244,8 @@ def get_all_commodities() -> dict:
             "unit":     disp_unit,
             **price_data,
         }
-        if meta["category"] != "india_etf" and "error" not in price_data:
-            entry["price_inr"] = round(price_data.get("price", 0) * usd_inr, 2)
+        if meta["category"] != "india_etf" and "error" not in price_data and usd_inr is not None:
+            entry["price_inr"] = _inr(price_data.get("price"), usd_inr)
             if meta["category"] == "precious_metals" and spot_oz:
                 entry["india"] = india_estimate_per_10g(spot_oz, usd_inr)
 
@@ -294,8 +311,8 @@ def get_commodities_by_category(category: str) -> list:
         meta  = COMMODITIES[key]
         price = _fetch_commodity_price(meta["ticker"])
         entry = {"key": key, "name": meta["name"], "unit": meta["unit"], **price}
-        if category != "india_etf" and "error" not in price:
-            entry["price_inr"] = round(price.get("price", 0) * usd_inr, 2)
+        if category != "india_etf" and "error" not in price and usd_inr is not None:
+            entry["price_inr"] = _inr(price.get("price"), usd_inr)
         results.append(entry)
     return results
 
@@ -320,7 +337,7 @@ def get_mcx_summary() -> dict:
                 "key":        key,
                 "unit":       disp_unit,
                 "price_usd":  price["price"],
-                "price_inr":  round(price["price"] * usd_inr, 2),
+                "price_inr":  _inr(price["price"], usd_inr),     # None without a rate
                 "change_pct": price["change_pct"],
                 "direction":  "up" if price["change_pct"] > 0 else ("down" if price["change_pct"] < 0 else "flat"),
             })

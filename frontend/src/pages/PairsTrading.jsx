@@ -68,6 +68,9 @@ export default function PairsTrading() {
           <button className="btn-primary w-full" onClick={()=>find.mutate({ tickers })} disabled={find.isPending}>
             {find.isPending ? 'Testing cointegration…' : 'Find Cointegrated Pairs'}
           </button>
+          {/* Find and Backtest showed nothing when they failed; Analyse alone
+              had an error line (27 Nov 2026). */}
+          {find.isError && <p className="text-red-400 text-sm">Couldn't test these pairs: {String(find.error)}</p>}
 
           {find.data && (
             <div className="space-y-1 pt-2">
@@ -101,6 +104,7 @@ export default function PairsTrading() {
 
             {(ana.isPending||bt.isPending) && <Spinner size="sm" />}
             {ana.isError && <p className="text-red-400 text-sm">{String(ana.error)}</p>}
+            {bt.isError && <p className="text-red-400 text-sm">Couldn't run the backtest: {String(bt.error)}</p>}
 
             {/* Signal */}
             {ana.data && (

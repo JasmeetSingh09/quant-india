@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { getScenarios } from '../api'
 import Spinner from './Spinner'
+import { PanelError } from './LoadState'
 
 /**
  * ScenarioValuation — bull, base and bear, with the assumptions in the open.
@@ -33,7 +34,7 @@ export default function ScenarioValuation({ ticker }) {
   if (growth !== '') params.base_growth_pct = Number(growth)
   if (multiple !== '') params.base_multiple = Number(multiple)
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['scenarios', ticker, years, growth, multiple],
     queryFn: () => getScenarios(ticker, params),
     enabled: !!ticker,
@@ -43,6 +44,13 @@ export default function ScenarioValuation({ ticker }) {
 
   if (!ticker) return null
   if (isLoading) return <div className="card"><Spinner size="sm" /></div>
+  if (isError && !data) {
+    return (
+      <PanelError title="Bull / base / bear" error={error} onRetry={refetch} retrying={isFetching}>
+        Couldn&apos;t work out the scenarios for this stock.
+      </PanelError>
+    )
+  }
   if (!data) return null
 
   // The refusal, stated as specifically as the working case.

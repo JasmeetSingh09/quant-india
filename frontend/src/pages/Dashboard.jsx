@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { getMCX, getMarketRisk, getMarketNews, getPrice, getPredictionTrack, getBenchmark } from '../api'
 import Spinner from '../components/Spinner'
+import { LoadError } from '../components/LoadState'
 import Explainer from '../components/Explainer'
 import CapTierPicks from '../components/CapTierPicks'
 import Leaderboard from '../components/Leaderboard'
@@ -159,7 +160,13 @@ function CommodityRow({ c }) {
         <p className="text-xs text-gray-500">{c.unit}</p>
       </div>
       <div className="text-right">
-        <p className="text-sm font-mono font-semibold">₹{c.price_inr?.toLocaleString('en-IN')}</p>
+        {/* price_inr is null when the USD/INR rate could not be fetched (the
+            server used to convert at a fixed 84.0; 27 Nov 2026): show the
+            dollar quote instead of a bare "₹". */}
+        <p className="text-sm font-mono font-semibold">
+          {c.price_inr != null ? `₹${c.price_inr.toLocaleString('en-IN')}`
+            : c.price_usd != null ? `$${Number(c.price_usd).toFixed(2)}` : '—'}
+        </p>
         <p className={`text-xs font-medium ${up ? 'text-green-400' : 'text-red-400'}`}>
           {up ? '+' : ''}{c.change_pct?.toFixed(2)}%
         </p>
@@ -200,7 +207,7 @@ function TrackRecord() {
   // both are the page showing everything it has because nobody told it not to.
   const [tier, setTier] = useState('all')
   const [visible, setVisible] = useState(25)
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['predTrack', days],
     queryFn: () => getPredictionTrack(days),
     staleTime: 10 * 60 * 1000,
@@ -261,7 +268,14 @@ function TrackRecord() {
         </div>
       </div>
 
-      {isLoading ? <Spinner size="sm" /> : !sc ? (
+      {/* A failed fetch fell through to "No matured predictions in this window
+          yet", which told the reader the record was empty when it had simply
+          not loaded (27 Nov 2026). */}
+      {isLoading ? <Spinner size="sm" /> : isError && !data ? (
+        <LoadError error={error} onRetry={refetch} retrying={isFetching}>
+          Couldn't load the track record right now. Try again in a minute.
+        </LoadError>
+      ) : !sc ? (
         <div className="space-y-2">
           <p className="text-sm text-gray-500">{data?.status || 'No matured predictions in this window yet — check back as the record accrues.'}</p>
           {data?.days_of_history != null && (
@@ -669,13 +683,24 @@ export default function Dashboard() {
             <h2 className="font-semibold">Commodities</h2>
             <Link to="/markets" className="text-xs text-green-400 hover:text-green-300">View all →</Link>
           </div>
+          {/* The server leaves out any commodity whose quote failed, so a bad
+              day at the data source arrives as an empty list, which drew the
+              exchange rate over nothing (27 Nov 2026). */}
           {mcxLoading ? <Spinner size="sm" /> : mcxError ? (
             <p className="text-xs text-red-400 py-4 text-center">Could not load commodity data.</p>
+          ) : !mcx?.commodities?.length ? (
+            <p className="text-xs text-gray-500 py-4 text-center">Commodity prices aren't available right now.</p>
           ) : (
             <>
-              <p className="text-xs text-gray-500 mb-3">
-                USD/INR: <span className="text-gray-300 font-mono">{mcx?.usd_inr_rate}</span>
-              </p>
+              {mcx?.usd_inr_rate != null ? (
+                <p className="text-xs text-gray-500 mb-3">
+                  USD/INR: <span className="text-gray-300 font-mono">{mcx.usd_inr_rate}</span>
+                </p>
+              ) : (
+                <p className="text-xs text-amber-400 mb-3">
+                  Couldn&apos;t fetch the USD/INR rate, so prices are in dollars.
+                </p>
+              )}
               {mcx?.commodities?.map(c => <CommodityRow key={c.key} c={c} />)}
             </>
           )}
@@ -688,6 +713,8 @@ export default function Dashboard() {
           </div>
           {newsLoading ? <Spinner size="sm" /> : newsError ? (
             <p className="text-xs text-red-400 py-4 text-center">Could not load news.</p>
+          ) : !news?.articles?.length ? (
+            <p className="text-xs text-gray-500 py-4 text-center">No market news to show right now.</p>
           ) : (
             <div className="space-y-1">
               {news?.articles?.slice(0, 6).map((a, i) => <NewsCard key={i} article={a} />)}

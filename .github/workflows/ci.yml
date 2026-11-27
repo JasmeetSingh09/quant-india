@@ -1,5 +1,5 @@
-# Every push and pull request runs the offline test suites and the frontend
-# build. A red result means something a user would see is broken, or a suite
+# Every push and pull request runs the offline test suites, the frontend's
+# offline tests and the frontend build. A red result means something a user would see is broken, or a suite
 # has quietly stopped checking what it used to. See backend/tests/run_ci.py for
 # exactly what fails the gate.
 #
@@ -54,7 +54,7 @@ jobs:
         run: python tests/run_ci.py
 
   frontend:
-    name: Frontend build
+    name: Frontend tests and build
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -70,4 +70,10 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
 
       - run: npm ci
+      # Offline node tests (plain `node --test`, no packages): the URL-encoding
+      # guard (src/api.urls.test.js, src/lib/query.test.js) and the
+      # .env.example check. Until 27 Nov 2026 only the build ran here, so the
+      # guard that keeps M&M.NS one ticker ran only when someone typed
+      # `npm test`. Node 22.15+ runs its real-module half (module.registerHooks).
+      - run: npm test
       - run: npm run build

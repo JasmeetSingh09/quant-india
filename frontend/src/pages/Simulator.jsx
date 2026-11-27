@@ -3,6 +3,7 @@ import usePersistentState from '../usePersistentState'
 import { useQueries, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { getPrice, startSimulation, getSimulationPnl, getSimulations, deleteSimulation, runBacktest, getSimHistory, addSimPosition, removeSimPosition } from '../api'
 import Spinner from '../components/Spinner'
+import { LoadError, StaleNote } from '../components/LoadState'
 import PortfolioCoach from '../components/PortfolioCoach'
 import ShockLab from '../components/ShockLab'
 import ErrorBoundary from '../components/ErrorBoundary'
@@ -197,7 +198,8 @@ export default function Simulator() {
   const [htCapital, setHtCapital] = usePersistentState('sim.htCapital', 100000)
   const [btResult, setBtResult]   = usePersistentState('sim.btResult', null)
 
-  const { data: simList } = useQuery({ queryKey: ['simList'], queryFn: getSimulations })
+  const { data: simList, isError: simListError, error: simListErr,
+          refetch: refetchSimList, isFetching: simListFetching } = useQuery({ queryKey: ['simList'], queryFn: getSimulations })
 
   // activeSimName is persisted in localStorage, so it can outlive the simulation
   // it points at (e.g. the row is gone after a redeploy wiped the DB). Left
@@ -207,14 +209,15 @@ export default function Simulator() {
     if (!simList.simulations.some(s => s.name === activeSimName)) setActiveSimName('')
   }, [simList, activeSimName])
 
-  const { data: pnlData, isLoading: pnlLoading, refetch: refetchPnl } = useQuery({
+  const { data: pnlData, isLoading: pnlLoading, isError: pnlError, error: pnlErr,
+          isFetching: pnlFetching, refetch: refetchPnl } = useQuery({
     queryKey: ['pnl', activeSimName],
     queryFn: () => getSimulationPnl(activeSimName),
     enabled: !!activeSimName,
     refetchInterval: 60000,
   })
   // P&L history (snapshots) for the value-over-time chart
-  const { data: histData } = useQuery({
+  const { data: histData, isError: histError } = useQuery({
     queryKey: ['simHist', activeSimName],
     queryFn: () => getSimHistory(activeSimName),
     enabled: !!activeSimName,
@@ -332,12 +335,19 @@ export default function Simulator() {
               (18 Nov 2026 review). */}
           <div className="flex flex-col gap-3 min-w-0">
             <h2 className="font-semibold">Active Simulations</h2>
-            {/* Also when the list cannot be read (signed out, API down):
-                the same quiet panel, never a heading over nothing. */}
+            {/* When the list cannot be read (signed out, API down) the quiet
+                panel below still holds the height, and this says why it is
+                empty: on its own it read as "you have no simulations" to
+                someone who had several (27 Nov 2026). */}
+            {simListError && !simList && (
+              <LoadError error={simListErr} onRetry={refetchSimList} retrying={simListFetching}>
+                Couldn't load your simulations right now. Try again in a minute.
+              </LoadError>
+            )}
             {!simList?.simulations?.length && (
-              <div aria-hidden="true"
-                   className="flex-1 min-h-[12rem] rounded-xl border border-dashed border-gray-800 bg-gray-900/30 flex items-center justify-center">
-                <LineChartIcon size={28} className="text-gray-700" />
+              <div className="flex-1 min-h-[12rem] rounded-xl border border-dashed border-gray-800 bg-gray-900/30 flex flex-col items-center justify-center gap-2 p-4 text-center">
+                <LineChartIcon size={28} className="text-gray-700" aria-hidden="true" />
+                {simList && <p className="text-sm text-gray-500">No simulations yet. Start a paper trade to see it here.</p>}
               </div>
             )}
             {simList?.simulations?.map(s => (
@@ -381,6 +391,12 @@ export default function Simulator() {
               <p className="text-xs text-gray-400" role="status">Sharing stopped. The link no longer opens this portfolio.</p>
             )}
             {shareMut.isError && <p className="banner-error text-xs">{String(shareMut.error)}</p>}
+            {/* A failed delete left the row in place with no word of why. */}
+            {deleteMut.isError && (
+              <p className="banner-error text-xs" role="alert">
+                Couldn't delete {deleteMut.variables}: {String(deleteMut.error)}
+              </p>
+            )}
 
             {/* P&L display */}
             {activeSimName && (
@@ -391,8 +407,20 @@ export default function Simulator() {
                     <RefreshCw size={13} className={pnlLoading ? 'animate-spin text-green-400' : 'text-gray-400'} />
                   </button>
                 </div>
-                {pnlLoading ? <Spinner size="sm" /> : pnlData && (
+                {/* Only the loading flag was read, so a failed load left this card
+                    as a name over nothing, and a failed one-minute refresh kept
+                    showing the old value as the current one (27 Nov 2026). */}
+                {pnlLoading ? <Spinner size="sm" /> : pnlError && !pnlData ? (
+                  <LoadError error={pnlErr} onRetry={refetchPnl} retrying={pnlFetching}>
+                    Couldn't load this simulation's value right now. Try again in a minute.
+                  </LoadError>
+                ) : pnlData && (
                   <>
+                    {pnlError && (
+                      <StaleNote onRetry={refetchPnl} retrying={pnlFetching}>
+                        Couldn't refresh just now. These values are from the last refresh that worked.
+                      </StaleNote>
+                    )}
                     <div className="flex gap-4">
                       <div>
                         <p className="text-xs text-gray-500">Portfolio Value</p>
@@ -457,6 +485,12 @@ export default function Simulator() {
                           </AreaChart>
                         </ResponsiveContainer>
                       </div>
+                    ) : histError && !histData ? (
+                      // A failed history load read as "builds over time", a
+                      // chart that would never arrive (27 Nov 2026).
+                      <p className="text-xs text-red-400">
+                        Couldn't load the value history right now. It tries again every minute.
+                      </p>
                     ) : (
                       <p className="text-xs text-gray-600 italic">
                         Value chart builds as the simulation auto-refreshes (every 60s). Check back to watch it grow.
@@ -571,6 +605,14 @@ export default function Simulator() {
                 className="btn-primary w-full">
                 {btMut.isPending ? 'Running backtest...' : 'Run Backtest'}
               </button>
+              {/* A failed run said nothing, and the previous run's figures (kept
+                  across reloads) stayed beside it as if they were the answer. */}
+              {btMut.isError && (
+                <p className="text-red-400 text-xs" role="alert">
+                  Couldn't run the backtest: {String(btMut.error)}
+                  {btResult && <span className="block mt-0.5">The results shown are from your previous run.</span>}
+                </p>
+              )}
             </div>
 
             {/* Metrics */}

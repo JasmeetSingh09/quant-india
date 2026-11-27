@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { getWatchlist, addToWatchlist, removeFromWatchlist, getAlertPref, optInAlerts, optOutAlerts } from '../api'
 import Spinner from '../components/Spinner'
+import { LoadError, StaleNote } from '../components/LoadState'
 import { Plus, Trash2, TrendingUp, TrendingDown, Bell, Mail } from 'lucide-react'
 
 /**
@@ -11,8 +12,11 @@ import { Plus, Trash2, TrendingUp, TrendingDown, Bell, Mail } from 'lucide-react
  */
 function AlertEmails() {
   const qc = useQueryClient()
-  const { data, isLoading } = useQuery({ queryKey: ['alertPref'], queryFn: getAlertPref, retry: false })
+  const { data, isLoading, isError, refetch, isFetching } = useQuery({ queryKey: ['alertPref'], queryFn: getAlertPref, retry: false })
   const on = !!data?.alerts
+  // Not read is not off. A failed read used to say "Email alerts are off" and
+  // offer to turn them on, whatever the setting really was (27 Nov 2026).
+  const unknown = isError && !data
   const mut = useMutation({
     mutationFn: () => (on ? optOutAlerts() : optInAlerts()),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['alertPref'] }),
@@ -22,7 +26,7 @@ function AlertEmails() {
       <div className="flex items-start gap-3 min-w-0">
         <Mail size={18} className="text-green-400 shrink-0 mt-0.5" aria-hidden="true" />
         <div className="min-w-0">
-          <h2 className="font-semibold">Email alerts {isLoading ? '' : on ? 'are on' : 'are off'}</h2>
+          <h2 className="font-semibold">Email alerts {isLoading || unknown ? '' : on ? 'are on' : 'are off'}</h2>
           <p className="text-sm text-gray-400 mt-1 leading-relaxed">
             Get one email when a stock on this watchlist crosses its alert threshold. It can alert again
             only after its move has come back inside the threshold. It goes to your account's confirmed
@@ -34,9 +38,18 @@ function AlertEmails() {
                   : 'Could not turn alerts on. Check that your account email is confirmed, then try again.'}
             </p>
           )}
+          {unknown && (
+            <p className="text-sm text-red-400 mt-2" role="alert">
+              Couldn't check whether email alerts are on.{' '}
+              <button type="button" onClick={() => refetch()} disabled={isFetching}
+                      className="underline underline-offset-2 hover:text-red-300 disabled:opacity-50">
+                {isFetching ? 'Checking…' : 'Try again'}
+              </button>
+            </p>
+          )}
         </div>
       </div>
-      <button onClick={() => mut.mutate()} disabled={isLoading || mut.isPending}
+      <button onClick={() => mut.mutate()} disabled={isLoading || unknown || mut.isPending}
               className={`${on ? 'btn-ghost' : 'btn-primary'} text-sm shrink-0`}>
         {mut.isPending ? 'Saving…' : on ? 'Turn off email alerts' : 'Turn on email alerts'}
       </button>
@@ -50,7 +63,7 @@ export default function Watchlist() {
   const [alertPct, setAlertPct] = useState(5)
   const [error, setError] = useState('')
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error: loadError, refetch, isFetching } = useQuery({
     queryKey: ['watchlist'],
     queryFn: getWatchlist,
     refetchInterval: 60000,
@@ -107,9 +120,24 @@ export default function Watchlist() {
         {error && <p className="text-red-400 text-sm mt-2" role="alert">{error}</p>}
       </div>
 
-      {/* Watchlist table */}
-      {isLoading ? <Spinner /> : (
+      {/* Watchlist table. A failed load showed "No stocks in watchlist yet",
+          which reads as the list being gone (27 Nov 2026). */}
+      {isLoading ? <Spinner /> : isError && !data ? (
+        <LoadError error={loadError} onRetry={refetch} retrying={isFetching}>
+          Couldn't load your watchlist right now. Try again in a minute.
+        </LoadError>
+      ) : (
         <div className="card overflow-hidden p-0">
+          {isError && (
+            <StaleNote className="px-4 pt-3" onRetry={refetch} retrying={isFetching}>
+              Couldn't refresh prices just now. These are the last ones that loaded.
+            </StaleNote>
+          )}
+          {removeMut.isError && (
+            <p className="text-red-400 text-sm px-4 pt-3" role="alert">
+              Couldn't remove {removeMut.variables?.replace('.NS', '')}: {String(removeMut.error)}
+            </p>
+          )}
           {(!data?.watchlist || data.watchlist.length === 0) ? (
             <div className="p-10 text-center text-gray-500">
               <p>No stocks in watchlist yet.</p>
@@ -127,7 +155,11 @@ export default function Watchlist() {
               </thead>
               <tbody className="divide-y divide-gray-800">
                 {data.watchlist.map(item => {
-                  const chg  = item.change_from_add_pct ?? 0
+                  // null when today's price could not be fetched: the server then
+                  // sends the last stored price. `?? 0` drew that as a green
+                  // "+0.00%", a flat day that never happened (27 Nov 2026).
+                  const chg  = item.change_from_add_pct
+                  const known = chg != null
                   const pos  = chg >= 0
                   const fired = item.alert_triggered
                   return (
@@ -137,12 +169,19 @@ export default function Watchlist() {
                         <p className="text-xs text-gray-500">{item.company_name}</p>
                       </td>
                       <td className="px-4 py-3 font-mono text-sm">₹{item.added_price?.toLocaleString('en-IN')}</td>
-                      <td className="px-4 py-3 font-mono text-sm">₹{item.current_price?.toLocaleString('en-IN')}</td>
+                      <td className="px-4 py-3 font-mono text-sm">
+                        ₹{item.current_price?.toLocaleString('en-IN')}
+                        {!known && <span className="block font-sans text-[11px] text-gray-500">last known</span>}
+                      </td>
                       <td className="px-4 py-3">
-                        <span className={`flex items-center gap-1 text-sm font-medium ${pos?'text-green-400':'text-red-400'}`}>
-                          {pos ? <TrendingUp size={13}/> : <TrendingDown size={13}/>}
-                          {pos?'+':''}{chg?.toFixed(2)}%
-                        </span>
+                        {known ? (
+                          <span className={`flex items-center gap-1 text-sm font-medium ${pos?'text-green-400':'text-red-400'}`}>
+                            {pos ? <TrendingUp size={13}/> : <TrendingDown size={13}/>}
+                            {pos?'+':''}{chg.toFixed(2)}%
+                          </span>
+                        ) : (
+                          <span className="text-sm text-gray-500" title="Today's price could not be fetched, so the change is not known.">—</span>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-sm text-gray-400">±{item.price_alert_pct}%</td>
                       <td className="px-4 py-3">

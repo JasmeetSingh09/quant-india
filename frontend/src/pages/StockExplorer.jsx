@@ -11,6 +11,7 @@ import {
   runScreener, getScreenerSectors, getScreenerStatus,
 } from '../api'
 import Spinner from '../components/Spinner'
+import { LoadError, LoadEmpty, StaleNote } from '../components/LoadState'
 import { SignalEvidenceNote } from '../components/Evidence'
 import SignalHistory from '../components/SignalHistory'
 import WhySignal from '../components/WhySignal'
@@ -44,12 +45,18 @@ const pct = (v, d = 1) => v == null ? 'Not available' : `${(v * 100).toFixed(d)}
 // ─── SearchBar ────────────────────────────────────────────────────────────────
 function SearchBar({ onSelect, placeholder }) {
   const [q, setQ] = useState('')
-  const { data, isFetching } = useQuery({
+  const { data, isFetching, isError } = useQuery({
     queryKey: ['search', q],
     queryFn: () => searchStocks(q),
     enabled: q.length > 1,
     staleTime: 10000,
   })
+  // No match and a failed search both used to show nothing at all, so typing
+  // looked like it did nothing (27 Nov 2026). Only when nothing is listed,
+  // though: React Query keeps the last results when a background refetch
+  // fails, and the message then sat on top of matches that still work.
+  const listed = q.length > 1 && data?.results?.length > 0
+  const noResults = q.length > 1 && !isFetching && !listed && (isError || data?.results?.length === 0)
   return (
     <div className="relative">
       <div className="relative">
@@ -61,7 +68,7 @@ function SearchBar({ onSelect, placeholder }) {
           onChange={e => setQ(e.target.value)}
         />
       </div>
-      {q.length > 1 && data?.results?.length > 0 && (
+      {listed && (
         <div className="absolute top-full mt-1 w-full bg-gray-800 border border-gray-700 rounded-lg shadow-xl z-50 overflow-hidden">
           {data.results.slice(0, 8).map(r => (
             <button
@@ -74,6 +81,11 @@ function SearchBar({ onSelect, placeholder }) {
               <span className="ml-auto text-xs text-gray-500">{r.exchange}</span>
             </button>
           ))}
+        </div>
+      )}
+      {noResults && (
+        <div role="status" className="absolute top-full mt-1 w-full bg-gray-800 border border-gray-700 rounded-lg shadow-xl z-50 px-4 py-2.5 text-sm text-gray-400">
+          {isError ? "Search isn't working right now. Try again in a minute." : 'No NSE stocks match that search.'}
         </div>
       )}
     </div>
@@ -504,8 +516,10 @@ function StocksList({ onSelect }) {
         )}
       </div>
 
-      {/* Results */}
-      {scr.isPending ? (
+      {/* Results. Idle counts as loading: the first screen runs from an effect,
+          after the first paint, which otherwise showed "No stocks match these
+          filters" for a frame before any search had run. */}
+      {scr.isPending || scr.isIdle ? (
         <div className="card py-12"><Spinner /></div>
       ) : scr.isError ? (
         <div className="card">
@@ -609,14 +623,23 @@ function SkippedMonth({ m }) {
 function StockDetail({ ticker, onBack }) {
   const explain = useMutation({ mutationFn: explainAlpha })
 
-  const { data: price,   isLoading: priceLoading }  = useQuery({ queryKey: ['price',   ticker], queryFn: () => getPrice(ticker),      enabled: !!ticker, refetchInterval: (q) => (q.state.data?.feed_active ? 30000 : false) })
-  const { data: metrics, isLoading: metricsLoading } = useQuery({ queryKey: ['metrics', ticker], queryFn: () => getMetrics(ticker),    enabled: !!ticker, staleTime: 300000 })
-  const { data: alpha,   isLoading: alphaLoading }   = useQuery({ queryKey: ['alpha',   ticker], queryFn: () => getAlphaScore(ticker), enabled: !!ticker, staleTime: 120000 })
-  const { data: sent,    isLoading: sentLoading }    = useQuery({ queryKey: ['sent',    ticker], queryFn: () => getSentiment(ticker),  enabled: !!ticker, staleTime: 120000 })
-  const { data: newsD,   isLoading: newsLoading }    = useQuery({ queryKey: ['news',    ticker], queryFn: () => getStockNews(ticker),  enabled: !!ticker, staleTime: 60000 })
+  // Each query's failure is read as well as its loading flag (27 Nov 2026).
+  // Reading only the flag meant a failed price fetch blanked everything below
+  // the title, and the score, sentiment, headlines and chart each vanished
+  // without a word when theirs failed.
+  const priceQ   = useQuery({ queryKey: ['price',   ticker], queryFn: () => getPrice(ticker),      enabled: !!ticker, refetchInterval: (q) => (q.state.data?.feed_active ? 30000 : false) })
+  const metricsQ = useQuery({ queryKey: ['metrics', ticker], queryFn: () => getMetrics(ticker),    enabled: !!ticker, staleTime: 300000 })
+  const alphaQ   = useQuery({ queryKey: ['alpha',   ticker], queryFn: () => getAlphaScore(ticker), enabled: !!ticker, staleTime: 120000 })
+  const sentQ    = useQuery({ queryKey: ['sent',    ticker], queryFn: () => getSentiment(ticker),  enabled: !!ticker, staleTime: 120000 })
+  const newsQ    = useQuery({ queryKey: ['news',    ticker], queryFn: () => getStockNews(ticker),  enabled: !!ticker, staleTime: 60000 })
+  const { data: price,   isLoading: priceLoading }   = priceQ
+  const { data: metrics, isLoading: metricsLoading } = metricsQ
+  const { data: alpha,   isLoading: alphaLoading }   = alphaQ
+  const { data: sent,    isLoading: sentLoading }    = sentQ
+  const { data: newsD,   isLoading: newsLoading }    = newsQ
   const [range, setRange] = useState('1D')
   const { interval, period } = CHART_RANGES.find(r => r.key === range) || CHART_RANGES[0]
-  const { data: intraday } = useQuery({
+  const intradayQ = useQuery({
     queryKey: ['intraday', ticker, range],
     queryFn: () => getIntraday(ticker, interval, period),
     enabled: !!ticker,
@@ -625,6 +648,8 @@ function StockDetail({ ticker, onBack }) {
     refetchInterval: q =>
       (q.state.data && price?.feed_active && ['1D', '5D'].includes(range)) ? 30000 : false,
   })
+  const intraday   = intradayQ.data
+  const hasCandles = intraday?.candles?.length > 0
   const { data: vol } = useQuery({
     queryKey: ['vol', ticker],
     queryFn: () => getVolForecast(ticker),
@@ -736,8 +761,15 @@ function StockDetail({ ticker, onBack }) {
         </div>
       )}
 
-      {/* Price header */}
-      {priceLoading ? <Spinner /> : price && (
+      {/* Price header. Everything below waits on the price, so when it fails
+          say so here rather than leave the page empty under its title. */}
+      {priceLoading ? <Spinner /> : priceQ.isError && !price ? (
+        <LoadError error={priceQ.error} onRetry={priceQ.refetch} retrying={priceQ.isFetching}>
+          {/* Neutral words: the reason under it may be lasting (a 404 for an
+              unknown symbol), and "try again in a minute" then misled. */}
+          Couldn't load the price for {ticker.replace('.NS', '')}.
+        </LoadError>
+      ) : price && (
         <>
           {/* Price and the model's reading of it, side by side from 1024px,
               with the price chart under the price. The price card is as tall
@@ -757,6 +789,12 @@ function StockDetail({ ticker, onBack }) {
                   <span className="font-mono">({pos ? '+' : ''}{price.change_pct?.toFixed(2)}%)</span>
                   <span className="text-gray-400 text-sm">today</span>
                 </div>
+                {/* Polled every 30s in market hours; a failed poll keeps the old quote. */}
+                {priceQ.isError && (
+                  <StaleNote className="mt-2" onRetry={priceQ.refetch} retrying={priceQ.isFetching}>
+                    Couldn't refresh the price just now. This is the last one that loaded.
+                  </StaleNote>
+                )}
               </div>
               {(m.pe_ratio || m.price_to_book || m.total_revenue_fmt) && (
                 <dl className="flex flex-wrap gap-x-8 gap-y-3">
@@ -773,7 +811,13 @@ function StockDetail({ ticker, onBack }) {
             </div>
 
             <div className="min-w-0 flex flex-col gap-3 lg:col-start-2 lg:row-start-1 lg:row-span-2">
-              {alphaLoading ? <div className="card"><Spinner size="sm" /></div> : alpha && !alpha.error && (
+              {alphaLoading ? <div className="card"><Spinner size="sm" /></div> : alphaQ.isError && !alpha ? (
+                // The server refuses a stock it cannot score with a reason
+                // (shown under this line); a timeout reads the same way.
+                <LoadError error={alphaQ.error} onRetry={alphaQ.refetch} retrying={alphaQ.isFetching}>
+                  The model's score isn't available for this stock right now.
+                </LoadError>
+              ) : alpha && !alpha.error && (
                 <ModelReading alpha={alpha} ticker={ticker} explain={explain} />
               )}
               {explain.data && explain.data.ticker === ticker && (
@@ -812,8 +856,10 @@ function StockDetail({ ticker, onBack }) {
               )}
             </div>
 
-          {/* Price chart — intraday through multi-year */}
-          {intraday?.candles?.length > 0 && (
+          {/* Price chart — intraday through multi-year. The card and its range
+              buttons now stay while a range loads or fails (27 Nov 2026): it was
+              drawn only once candles arrived, so a range that failed took the
+              buttons with it and left no way to pick another. */}
             <div className="card flex flex-col lg:col-start-1 lg:row-start-2">
               <div className="flex flex-wrap items-center gap-2 mb-3">
                 <div className="flex items-center gap-1 overflow-x-auto scrollbar-none">
@@ -832,6 +878,14 @@ function StockDetail({ ticker, onBack }) {
                   ))}
                 </div>
               </div>
+              {!hasCandles ? (
+                intradayQ.isLoading ? <Spinner size="sm" />
+                : intradayQ.isError ? (
+                  <LoadError error={intradayQ.error} onRetry={intradayQ.refetch} retrying={intradayQ.isFetching}>
+                    Couldn't load the {range} price chart right now. Try again, or pick another range.
+                  </LoadError>
+                ) : <LoadEmpty>No price history for this range.</LoadEmpty>
+              ) : (<>
               {/* Title and feed status each stay whole: side by side when they
                   fit, else on two clean lines (18 Nov 2026: at 1024 they broke
                   into fragments). */}
@@ -874,8 +928,8 @@ function StockDetail({ ticker, onBack }) {
                 </LineChart>
               </ResponsiveContainer>
               </div>
+              </>)}
             </div>
-          )}
           </div>
 
           {/* Results over the years, and price indicators. Both describe;
@@ -928,6 +982,13 @@ function StockDetail({ ticker, onBack }) {
             {/* Column 1 — Valuation & Health */}
             <div className="space-y-3">
               <h2 className="font-semibold text-sm text-gray-400 uppercase tracking-wider">Valuation</h2>
+              {/* Without this, a failed fetch showed every ratio below as "Not
+                  available", as if the company had no figures. */}
+              {metricsQ.isError && !metrics && (
+                <LoadError error={metricsQ.error} onRetry={metricsQ.refetch} retrying={metricsQ.isFetching}>
+                  Couldn't load this company's figures right now. Try again in a minute.
+                </LoadError>
+              )}
               {/* Two columns on phones too: one tile per row ran the 14 ratios
                   ~1,100px down a 390 screen (18 Nov 2026). Values size to their
                   tile (.stat-value, cqi). */}
@@ -995,7 +1056,15 @@ function StockDetail({ ticker, onBack }) {
             {/* Column 2 — Sentiment & News (the score moved up beside the price) */}
             <div className="space-y-3">
               <h2 className="font-semibold text-sm text-gray-400 uppercase tracking-wider">News Sentiment</h2>
-              {sentLoading ? <Spinner size="sm" /> : s.total_articles > 0 && (
+              {/* A failure and "no articles" both left the heading over nothing.
+                  The server answers "No news found" when there is nothing to score. */}
+              {sentLoading ? <Spinner size="sm" /> : !(s.total_articles > 0) ? (
+                sentQ.isError ? (
+                  <LoadError error={sentQ.error} onRetry={sentQ.refetch} retrying={sentQ.isFetching}>
+                    Couldn't load news sentiment right now. Try again in a minute.
+                  </LoadError>
+                ) : <LoadEmpty>No recent news to score for this stock.</LoadEmpty>
+              ) : (
                 <div className="card space-y-4">
                   <div>
                     <p className="text-xs text-gray-500 mb-1">Overall</p>
@@ -1027,9 +1096,15 @@ function StockDetail({ ticker, onBack }) {
               )}
 
               <h2 className="font-semibold text-sm text-gray-400 uppercase tracking-wider pt-2">Latest Headlines</h2>
-              {newsLoading ? <Spinner size="sm" /> : (
+              {newsLoading ? <Spinner size="sm" /> : !newsD?.articles?.length ? (
+                newsQ.isError ? (
+                  <LoadError error={newsQ.error} onRetry={newsQ.refetch} retrying={newsQ.isFetching}>
+                    Couldn't load headlines right now. Try again in a minute.
+                  </LoadError>
+                ) : <LoadEmpty>No recent headlines for this stock.</LoadEmpty>
+              ) : (
                 <div className="space-y-2">
-                  {newsD?.articles?.slice(0, 5).map((a, i) => (
+                  {newsD.articles.slice(0, 5).map((a, i) => (
                     <a key={i} href={a.url} target="_blank" rel="noreferrer"
                       className="block card-sm hover:border-gray-600 transition-colors">
                       <p className="text-xs text-gray-300 leading-snug">{a.title}</p>

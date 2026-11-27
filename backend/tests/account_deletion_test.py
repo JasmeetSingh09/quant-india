@@ -4,9 +4,13 @@ account_deletion_test.py — DELETE /me/account erases one user and nobody else.
   1. every table that holds a user_id column is covered by USER_TABLES, so a
      new per-user table that nobody added to the deletion fails here;
   2. a signed-in user's rows go in every table, including thesis revisions
-     reached through their theses; another user's identical rows stay;
-  3. anonymous ('public') and unverified callers cannot delete anything, and
-     the route refuses without {"confirm": "DELETE"};
+     reached through their theses; another user's identical rows stay; so do
+     the rows the user saved under "unverified:<id>" while their sign-in could
+     not be verified (review round 2, 27 Nov 2026), and nobody else's;
+  3. anonymous ('public') and unverified callers cannot delete anything (401),
+     a server with no token verification refuses everyone and says it is the
+     cause (503, never "Sign in"), and the route refuses without
+     {"confirm": "DELETE"};
   4. the Postgres cursor wrapper exposes rowcount (its absence made opt-out,
      share revoke and watchlist/holding removal return 500 after saving).
 
@@ -123,13 +127,54 @@ ok(r["rows_deleted"].get("alert_log_user") == 1 and _alert_rows(A) == 0,
    "A's alert history (local alert_log_user) is deleted", str(r["rows_deleted"].get("alert_log_user")))
 ok(_alert_rows(B) == 1, "B's alert history remains")
 
+# A user's saves while their token could not be verified are keyed
+# "unverified:<id>" (auth._decode): on the production image, possibly every
+# ES256 sign-in until `cryptography` is installed. The erasure used to report
+# "deleted" and leave every one of them (wrap-up review round 2, 27 Nov 2026).
+C = "33333333-cccc-4ccc-8ccc-333333333333"
+C_UNV, B_UNV = f"unverified:{C}", f"unverified:{B}"
+conn = db.get_conn()
+conn.execute("INSERT INTO theses (id, user_id, ticker) VALUES (3, ?, 'INFY')", (C_UNV,))
+conn.execute("INSERT INTO thesis_revisions (thesis_id, reasons) VALUES (3, 'r1')")
+conn.execute("INSERT INTO theses (id, user_id, ticker) VALUES (4, ?, 'INFY')", (B_UNV,))
+conn.execute("INSERT INTO thesis_revisions (thesis_id, reasons) VALUES (4, 'r1')")
+for table, _ in ad.USER_TABLES:
+    if table not in ("theses", "thesis_revisions"):
+        for uid in (C, C_UNV, B_UNV):
+            conn.execute(f"INSERT INTO {table} (user_id, v) VALUES (?, 'x')", (uid,))
+conn.commit()
+conn.close()
+r = ad.delete_account(C)
+ok(r.get("status") == "deleted" and r["rows_deleted"].get("watchlist") == 2
+   and r["rows_deleted"].get("thesis_revisions") == 1,
+   "the counts include what was saved under 'unverified:<id>'", str(r))
+conn = db.get_conn()
+for table, where in ad.USER_TABLES:
+    c_left = sum(conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {where}", (u,)).fetchone()[0]
+                 for u in (C, C_UNV))
+    other = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {where}", (B_UNV,)).fetchone()[0]
+    ok(c_left == 0, f"{table}: none of C's rows remain, 'unverified:' ones included", str(c_left))
+    ok(other >= 1, f"{table}: another user's 'unverified:' rows remain", str(other))
+conn.close()
+
 print("\n3. ANONYMOUS, UNVERIFIED AND UNCONFIRMED CALLS ARE REFUSED")
 for uid in ("public", f"unverified:{B}", ""):
     ok("error" in ad.delete_account(uid), f"delete_account({uid!r}) refused")
+r = ad.delete_account("public")
+ok(r.get("status") == 401 and r.get("error") == "Sign in to delete your account.",
+   "an anonymous caller is told to sign in (401)", str(r))
+r = ad.delete_account(f"unverified:{B}")
+ok(r.get("status") == 401 and "could not be verified" in r.get("error", ""),
+   "an unverified sign-in is told it could not be verified (401)", str(r))
 # Without verification the id is the token's UNVERIFIED sub, so a forged token
-# could name B. Deletion must fail closed then.
+# could name B. Deletion must fail closed then, and say the server is the cause:
+# it used to say "Sign in to delete your account." (wrap-up review, 27 Nov 2026).
 auth._verification_configured = lambda: False
-ok("error" in ad.delete_account(B), "delete_account(B) refused while verification is not configured")
+r = ad.delete_account(B)
+ok("error" in r, "delete_account(B) refused while verification is not configured")
+ok(r.get("status") == 503 and "not fully set up" in r.get("error", "")
+   and "contact support" in r.get("error", "") and "Sign in" not in r.get("error", ""),
+   "  ...as 503 'not fully set up ... contact support', not 'Sign in'", str(r))
 auth._verification_configured = _real_verification_configured
 ok(ad.deletable(B) == _real_verification_configured(),
    "deletable() follows the real verification setting")
@@ -157,15 +202,25 @@ try:
     route = main.me_delete_account
     for body in ({}, {"confirm": "delete"}, None):
         try:
-            route(body, user_id=B)
+            route(body, user_id=B, authorization=None)
             ok(False, f"route refuses body {body!r}")
         except HTTPException as e:
             ok(e.status_code == 400, f"route refuses body {body!r} with 400", str(e.status_code))
     try:
-        route({"confirm": "DELETE"}, user_id="public")
+        route({"confirm": "DELETE"}, user_id="public", authorization=None)
         ok(False, "route refuses anonymous caller")
     except HTTPException as e:
         ok(e.status_code == 401, "route refuses anonymous caller with 401", str(e.status_code))
+    auth._verification_configured = lambda: False
+    try:
+        route({"confirm": "DELETE"}, user_id=B, authorization=None)
+        ok(False, "route refuses while verification is not configured")
+    except HTTPException as e:
+        ok(e.status_code == 503 and "not fully set up" in str(e.detail),
+           "route refuses while verification is not configured with 503 and the server as the cause",
+           f"{e.status_code} {e.detail}")
+    finally:
+        auth._verification_configured = lambda: True
 except ImportError as e:
     ok(False, "main imports offline", str(e))
 

@@ -108,10 +108,13 @@ export function EvidenceBadge({ factor, long = false }) {
  */
 export function SignalEvidenceNote({ className = '' }) {
   const { data } = useEvidence()
-  if (!data) return null
+  // The fixed half of this note needs no data, so it always shows: until
+  // 27 Nov 2026 a failed evidence fetch removed the whole note, and the score
+  // then appeared without "not yet tested" under it. Only the per-factor
+  // sentences wait for the data.
   // Only the live model's factors (a V1 weight above zero) are named here:
   // every signal on screen comes from V1.
-  const live = (data.factors || []).filter(f => (f.weight_v1_pct ?? 0) > 0)
+  const live = (data?.factors || []).filter(f => (f.weight_v1_pct ?? 0) > 0)
   const passed = live.filter(f => f.result?.significant_at_5pct === true)
   const untested = live.filter(f => f.status === 'cannot_test_yet')
   const pct = rows => rows.reduce((a, f) => a + (f.weight_v1_pct || 0), 0)

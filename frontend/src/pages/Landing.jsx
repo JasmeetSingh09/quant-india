@@ -112,14 +112,24 @@ function EvidenceList({ data }) {
 
 // The panel's frame while the list loads or when it cannot be read: his
 // heading and subtitle, no rows (nothing is claimed without the data), at the
-// loaded panel's height.
-function EvidenceShell({ busy }) {
+// loaded panel's height. When it cannot be read it now says so, in one quiet
+// line inside the same frame (27 Nov 2026): an empty frame under the heading
+// looked like a page that had stopped loading.
+function EvidenceShell({ busy, onRetry, retrying }) {
   return (
-    <div aria-busy={busy ? 'true' : undefined}
+    <div aria-busy={busy || retrying ? 'true' : undefined}
          className="rounded-xl border border-gray-800 bg-gray-900/70 p-5 sm:p-6 min-h-[729px] sm:min-h-[517px]">
       <h2 className="text-base font-semibold text-white">What we actually know about each factor</h2>
       <p className="text-xs text-gray-400 mt-1">Evidence status, by weight in the model</p>
       <div className="mt-4 border-t border-gray-800" />
+      {!busy && (
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <p className="text-sm text-gray-400">The evidence list couldn't be loaded right now.</p>
+          <button type="button" onClick={() => onRetry()} disabled={retrying} className="btn-ghost text-xs">
+            {retrying ? 'Loading…' : 'Try again'}
+          </button>
+        </div>
+      )}
     </div>
   )
 }
@@ -140,7 +150,8 @@ export default function Landing() {
   })
   // Same key and request as the Advanced board, so a visitor who signs in
   // does not fetch it twice.
-  const { data: evidence, isLoading: evidenceLoading } = useQuery({
+  const { data: evidence, isLoading: evidenceLoading, refetch: refetchEvidence,
+          isFetching: evidenceFetching } = useQuery({
     queryKey: ['factorEvidence'],
     queryFn: () => getFactorEvidence(false),
     staleTime: 30 * 60 * 1000,
@@ -196,7 +207,8 @@ export default function Landing() {
           <NotAdvice className="mt-1" />
         </div>
         <div className="xl:col-span-7">
-          {hasEvidence ? <EvidenceList data={evidence} /> : <EvidenceShell busy={evidenceLoading} />}
+          {hasEvidence ? <EvidenceList data={evidence} />
+            : <EvidenceShell busy={evidenceLoading} onRetry={refetchEvidence} retrying={evidenceFetching} />}
         </div>
       </section>
 

@@ -78,15 +78,22 @@ Signals are shown as ranks ("Top ranked" … "Bottom ranked", in
 ## How to check your work
 
 - **Backend gate (must pass before any merge):**
-  `cd backend && python tests/run_ci.py`. It runs 52 suites, needs no network,
-  and takes about 5 minutes. A new test file must be added to `SUITES` in
-  `tests/run_ci.py`.
-- **Frontend:** `cd frontend && npx vite build` must succeed.
+  `cd backend && python tests/run_ci.py`. It runs 80 suites (the list is
+  `SUITES` in `tests/run_ci.py`), needs no network, and takes about 5 minutes.
+  A new test file must be added to `SUITES`.
+- **Frontend:** `cd frontend && npm test` (offline node tests) must pass and
+  `npx vite build` must succeed. CI runs both.
 - **Production, read-only, after a deploy:**
   - `GET /strategy/drift/v1.4` gives the live commit;
   - `GET /strategy/drift/v1.6.0` must show no behavioural drift;
   - `GET /health/caches` gives memory (the plan is 2 GB; keep it under about
-    1.6 GB at idle).
+    1.6 GB at idle);
+  - `GET /` shows `auth`. A `warning` there names sign-in tokens the server
+    cannot verify. Fixing it is the owner's call: installing `cryptography`
+    or changing a Supabase key gives those users a new id, and what they
+    saved stops showing (see `backend/.env.example`). `GET /` cannot show a
+    wrong `SUPABASE_JWT_SECRET` (every save by an HS256 sign-in then fails
+    with a 401); only a signed-in save shows it, so ask the owner to try one.
 - **Server memory:** the backend runs FinBERT (about 800 MB) plus nightly
   scans. Don't add unbounded caches; use `modules/bounded_cache.py` or
   `modules/swr_cache.py`.

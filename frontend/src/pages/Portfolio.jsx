@@ -2,16 +2,23 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { getPortfolio, addHolding, removeHolding } from '../api'
 import Spinner from '../components/Spinner'
+import { LoadError, StaleNote } from '../components/LoadState'
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from 'recharts'
 import { Briefcase, Plus, Trash2 } from 'lucide-react'
 
+// null means "not known": a holding whose live price did not arrive has no
+// current value or P&L (the server used to fill in its buy price, which read
+// as a flat "+0.00%"; 27 Nov 2026). Number(null) is 0, so check first.
 const fmt = (n) => {
+  if (n == null) return '—'
   n = Number(n)
   const a = Math.abs(n)
   if (a >= 1e7) return '₹' + (n / 1e7).toFixed(2) + ' Cr'
   if (a >= 1e5) return '₹' + (n / 1e5).toFixed(2) + ' L'
   return '₹' + n.toLocaleString('en-IN', { maximumFractionDigits: 0 })
 }
+const signed = (v, text) => v == null ? '—' : `${v >= 0 ? '+' : ''}${text}`
+const tone = v => v == null ? 'text-gray-500' : v >= 0 ? 'positive' : 'negative'
 const COLORS = ['#22c55e','#3b82f6','#eab308','#f97316','#94a3b8','#06b6d4','#ec4899','#84cc16','#ef4444','#14b8a6']
 
 export default function Portfolio() {
@@ -21,7 +28,7 @@ export default function Portfolio() {
   const [buy, setBuy] = useState('')
   const [err, setErr] = useState('')
 
-  const { data, isLoading, isError } = useQuery({
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['portfolio'], queryFn: getPortfolio, refetchInterval: 60000,
   })
   const addMut = useMutation({
@@ -40,7 +47,9 @@ export default function Portfolio() {
     addMut.mutate({ ticker: t, quantity: Number(qty), buy_price: Number(buy) })
   }
 
-  const pieData = (data?.holdings || []).map(h => ({ name: h.ticker.replace('.NS',''), value: h.current_value }))
+  const pieData = (data?.holdings || []).filter(h => h.current_value != null)
+    .map(h => ({ name: h.ticker.replace('.NS',''), value: h.current_value }))
+  const unpriced = (data?.unpriced || []).map(t => t.replace('.NS', ''))
 
   return (
     <div className="p-4 sm:p-6 space-y-6">
@@ -69,8 +78,15 @@ export default function Portfolio() {
         {err && <p className="text-red-400 text-xs w-full">{err}</p>}
       </div>
 
-      {isLoading ? <Spinner /> : isError ? (
-        <div className="card text-red-400 text-sm">Backend offline — start it on port 8000.</div>
+      {/* "Backend offline — start it on port 8000" was a local-development note
+          shown to every signed-in user on any failure, and a failed one-minute
+          refresh swapped the whole portfolio for it (27 Nov 2026). Now the
+          holdings stay up, marked as earlier figures, and only a first load
+          that fails shows the error. */}
+      {isLoading ? <Spinner /> : isError && !data ? (
+        <LoadError error={error} onRetry={refetch} retrying={isFetching}>
+          Couldn't load your holdings right now. Try again in a minute.
+        </LoadError>
       ) : data?.count === 0 ? (
         <div className="card text-center py-16 text-gray-500">
           <Briefcase size={40} className="mx-auto mb-3 opacity-40" />
@@ -78,19 +94,32 @@ export default function Portfolio() {
         </div>
       ) : (
         <>
+          {isError && (
+            <StaleNote onRetry={refetch} retrying={isFetching}>
+              Couldn't refresh prices just now. These figures are from the last refresh that worked.
+            </StaleNote>
+          )}
+          {unpriced.length > 0 && (
+            <StaleNote onRetry={refetch} retrying={isFetching}>
+              No live price for {unpriced.join(', ')} just now, so the totals below leave{' '}
+              {unpriced.length === 1 ? 'it' : 'them'} out.
+            </StaleNote>
+          )}
           {/* Summary */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="card-sm"><p className="stat-label">Invested</p><p className="stat-value">{fmt(data.total_invested)}</p></div>
             <div className="card-sm"><p className="stat-label">Current Value</p><p className="stat-value">{fmt(data.total_current_value)}</p></div>
             <div className="card-sm">
               <p className="stat-label">Total P&L</p>
-              <p className={`stat-value ${data.total_pnl>=0?'positive':'negative'}`}>{data.total_pnl>=0?'+':''}{fmt(data.total_pnl)}</p>
-              <p className={`text-xs ${data.total_pnl>=0?'positive':'negative'}`}>{data.total_pnl_pct>=0?'+':''}{data.total_pnl_pct}%</p>
+              <p className={`stat-value ${tone(data.total_pnl)}`}>{signed(data.total_pnl, fmt(data.total_pnl))}</p>
+              <p className={`text-xs ${tone(data.total_pnl_pct)}`}>{signed(data.total_pnl_pct, `${data.total_pnl_pct}%`)}</p>
             </div>
             <div className="card-sm">
               <p className="stat-label">Best / Worst</p>
-              <p className="text-sm positive mt-1">▲ {data.best_performer?.ticker?.replace('.NS','')} {data.best_performer?.pnl_pct}%</p>
-              <p className="text-sm negative">▼ {data.worst_performer?.ticker?.replace('.NS','')} {data.worst_performer?.pnl_pct}%</p>
+              {data.best_performer ? (<>
+                <p className="text-sm positive mt-1">▲ {data.best_performer.ticker?.replace('.NS','')} {data.best_performer.pnl_pct}%</p>
+                <p className="text-sm negative">▼ {data.worst_performer?.ticker?.replace('.NS','')} {data.worst_performer?.pnl_pct}%</p>
+              </>) : <p className="text-sm text-gray-500 mt-1">—</p>}
             </div>
           </div>
 
@@ -111,6 +140,12 @@ export default function Portfolio() {
             {/* Holdings table */}
             <div className="card col-span-2 overflow-x-auto">
               <h3 className="font-semibold mb-3">Holdings</h3>
+              {/* A failed remove did nothing visible: the row just stayed. */}
+              {delMut.isError && (
+                <p className="text-red-400 text-xs mb-2" role="alert">
+                  Couldn't remove that holding: {String(delMut.error)}
+                </p>
+              )}
               <div className="table-wrap">
                 <table className="w-full min-w-[34rem] text-sm">
                 <thead><tr className="text-gray-500 text-xs border-b border-gray-800">
@@ -125,12 +160,20 @@ export default function Portfolio() {
                       <td className="py-2 font-mono text-green-400">{h.ticker.replace('.NS','')}</td>
                       <td className="text-right font-mono">{h.quantity}</td>
                       <td className="text-right font-mono">₹{h.buy_price}</td>
-                      <td className="text-right font-mono">₹{h.current_price}</td>
-                      <td className="text-right font-mono">{fmt(h.current_value)}</td>
-                      <td className={`text-right font-mono ${h.pnl>=0?'positive':'negative'}`}>
-                        {h.pnl>=0?'+':''}{fmt(h.pnl)}<span className="text-xs block">{h.pnl_pct>=0?'+':''}{h.pnl_pct}%</span>
+                      <td className="text-right font-mono">
+                        {h.current_price == null ? (
+                          <span className="font-sans text-xs text-gray-500"
+                                title="The live price could not be fetched, so this holding's value and P&L are not known.">
+                            No live price
+                          </span>
+                        ) : `₹${h.current_price}`}
                       </td>
-                      <td className="text-right font-mono text-gray-400">{h.allocation_pct}%</td>
+                      <td className="text-right font-mono">{fmt(h.current_value)}</td>
+                      <td className={`text-right font-mono ${tone(h.pnl)}`}>
+                        {signed(h.pnl, fmt(h.pnl))}
+                        {h.pnl_pct != null && <span className="text-xs block">{signed(h.pnl_pct, `${h.pnl_pct}%`)}</span>}
+                      </td>
+                      <td className="text-right font-mono text-gray-400">{h.allocation_pct == null ? '—' : `${h.allocation_pct}%`}</td>
                       <td className="text-right">
                         <button onClick={()=>delMut.mutate(h.id)} className="text-gray-600 hover:text-red-400"><Trash2 size={13}/></button>
                       </td>

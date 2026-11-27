@@ -4,6 +4,11 @@
 ##   1. In the quant-india-backend service → Environment:
 ##        NEWS_API_KEY        = <your NewsAPI key>
 ##        FRONTEND_URL        = https://quant-india-frontend.onrender.com   ← your real frontend URL
+##        SUPABASE_URL        = https://<project>.supabase.co   (Supabase → Settings → API)
+##        SUPABASE_JWT_SECRET = the project's legacy JWT secret (same page)
+##                              Without these two, sign-ins are not verified:
+##                              users are told apart by unverified token claims,
+##                              and e-mail and account deletion are switched off.
 ##        GMAIL_ADDRESS       = (optional, for email alerts)
 ##        GMAIL_APP_PASSWORD  = (optional)
 ##   2. In the quant-india-frontend service → Environment:
@@ -27,6 +32,15 @@ services:
         sync: false
       - key: FRONTEND_URL
         sync: false           # set to https://quant-india-frontend.onrender.com
+      - key: SUPABASE_URL
+        sync: false           # verifies ES256/RS256 sign-ins (JWKS; also needs the cryptography package)
+        # Setting either key, or installing cryptography, can change signed-in
+        # users' ids: what they saved as "unverified:<id>" then stops showing,
+        # and nothing moves it. Read the note in backend/.env.example first.
+      - key: SUPABASE_JWT_SECRET
+        sync: false           # verifies HS256 sign-ins; never commit the value
+        # GET / cannot spot a wrong secret: every HS256 save then fails with a
+        # 401. After changing it, save one stock while signed in.
       - key: GMAIL_ADDRESS
         sync: false
       - key: GMAIL_APP_PASSWORD

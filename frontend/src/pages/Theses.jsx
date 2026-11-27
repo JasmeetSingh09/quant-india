@@ -200,6 +200,8 @@ function Detail({ id, onGone }) {
             <span className="text-gray-300">Delete this thesis and all {t.revisions.length} revision{t.revisions.length > 1 ? 's' : ''}? This cannot be undone.</span>
             <button className="text-sm border border-red-800 text-red-300 rounded px-3 py-1" disabled={del.isPending} onClick={() => del.mutate(id)}>Delete</button>
             <button className="text-sm text-gray-400 px-2" onClick={() => setMode(null)}>Keep it</button>
+            {/* Close showed its error here; Delete failed silently (27 Nov 2026). */}
+            {del.error && <span className="text-sm text-red-400">Couldn't delete it: {errText(del.error)}</span>}
           </div>
         )}
       </div>

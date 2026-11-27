@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { getMacroNews, getMarketNews } from '../api'
 import Spinner from '../components/Spinner'
+import { LoadError, LoadEmpty, StaleNote } from '../components/LoadState'
 import { ExternalLink, AlertTriangle } from 'lucide-react'
 
 function NewsArticle({ article }) {
@@ -60,9 +61,35 @@ function NewsArticle({ article }) {
   )
 }
 
+// One column's states. Only the loading flag was read before (27 Nov 2026), so
+// a failed fetch and an empty feed both left the column blank under its
+// heading. The backend answers an empty list when NewsAPI itself fails, so the
+// empty message does not claim there is no news, only that none can be shown.
+function NewsColumn({ query, what }) {
+  const { data, isLoading, isError, error, refetch, isFetching } = query
+  if (isLoading) return <Spinner size="sm" />
+  if (isError && !data) {
+    return (
+      <LoadError error={error} onRetry={refetch} retrying={isFetching}>
+        Couldn't load {what} right now. Try again in a minute.
+      </LoadError>
+    )
+  }
+  const articles = data?.articles || []
+  return (
+    <div className="space-y-3">
+      {/* Refreshes every five minutes; a failed refresh keeps the old list. */}
+      {isError && <StaleNote onRetry={refetch} retrying={isFetching} />}
+      {articles.length === 0
+        ? <LoadEmpty>No {what} to show right now.</LoadEmpty>
+        : articles.slice(0, 8).map((a, i) => <NewsArticle key={i} article={a} />)}
+    </div>
+  )
+}
+
 export default function News() {
-  const { data: macro,  isLoading: ml } = useQuery({ queryKey: ['macroNews'],  queryFn: getMacroNews,  refetchInterval: 300000 })
-  const { data: market, isLoading: mkl } = useQuery({ queryKey: ['marketNews'], queryFn: getMarketNews, refetchInterval: 300000 })
+  const macro  = useQuery({ queryKey: ['macroNews'],  queryFn: getMacroNews,  refetchInterval: 300000 })
+  const market = useQuery({ queryKey: ['marketNews'], queryFn: getMarketNews, refetchInterval: 300000 })
 
   return (
     <div className="p-4 sm:p-6 space-y-6">
@@ -78,11 +105,7 @@ export default function News() {
             Macro News
             <span className="text-xs text-gray-500 font-normal">RBI · Crude · Rupee · FII · Inflation</span>
           </h2>
-          {ml ? <Spinner size="sm" /> : (
-            <div className="space-y-3">
-              {macro?.articles?.slice(0,8).map((a,i) => <NewsArticle key={i} article={a} />)}
-            </div>
-          )}
+          <NewsColumn query={macro} what="macro news" />
         </div>
 
         <div>
@@ -91,11 +114,7 @@ export default function News() {
             Market Wide
             <span className="text-xs text-gray-500 font-normal">Nifty · FII/DII · SEBI</span>
           </h2>
-          {mkl ? <Spinner size="sm" /> : (
-            <div className="space-y-3">
-              {market?.articles?.slice(0,8).map((a,i) => <NewsArticle key={i} article={a} />)}
-            </div>
-          )}
+          <NewsColumn query={market} what="market news" />
         </div>
       </div>
     </div>

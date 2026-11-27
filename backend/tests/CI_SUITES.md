@@ -13,10 +13,11 @@ failure count above zero, prints fewer checks than its floor (or no count), or
 tries to reach the network. The network block covers Python sockets, DNS, and
 `curl_cffi`, the C library yfinance downloads through.
 
-## In the gate: 49 suites
+## In the gate: 80 suites
 
 Everything in `SUITES`. The two large property suites (81,215 and 87,173 checks)
-plus 47 focused suites, 169,941 checks in all.
+plus 78 focused suites; each run prints the total it counted on its last line.
+(Was 49 suites when this file was written; counted again on 27 Nov 2026.)
 
 `bhavcopy_history_test.py` joined on 2026-09-11. It used to download a real
 2015 file from NSE on every run; it now parses a sample in the 2015 layout, and

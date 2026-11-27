@@ -11,6 +11,7 @@ This is the "home base" view: what you actually own and how it's doing.
 Stored in SQLite (table: portfolio_holdings).
 """
 
+import math
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from db import get_conn, IntegrityError, legacy_add_column  # noqa: F401
@@ -108,9 +109,28 @@ def remove_holding(holding_id: int, user_id: str = "public") -> dict:
     return {"error": f"No holding with id {holding_id}"}
 
 
+def _usable_price(v):
+    """A live price, or None when there is none: a missing, non-numeric,
+    non-finite or non-positive quote is not a price."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) and f > 0 else None
+
+
 def get_portfolio(refresh: bool = True, user_id: str = "public") -> dict:
     """
     Return all holdings with live P&L plus portfolio totals and allocation.
+
+    A holding without a live price (the fetch failed, or refresh=False asked
+    for none) has no current price, value or P&L: those are None, its status is
+    "price_unavailable", and it is left out of the totals, allocation and
+    best/worst, which then cover the priced holdings only; `unpriced` lists the
+    tickers left out. Until 27 Nov 2026 it fell back to the buy price, so a
+    failed quote read as a real one: current price = buy price, "+0.00%",
+    status "profit", counted in the totals as if the stock had not moved
+    (AGENTS.md rule 7; wrap-up review round 2).
     """
     _init_db()
     conn = get_conn()
@@ -122,7 +142,8 @@ def get_portfolio(refresh: bool = True, user_id: str = "public") -> dict:
     conn.close()
 
     holdings = []
-    total_invested = 0.0
+    unpriced = []
+    total_invested = 0.0     # of the priced holdings, so the P&L compares like with like
     total_current  = 0.0
 
     # Fetch all live prices in parallel (was one network round-trip per holding,
@@ -135,9 +156,18 @@ def get_portfolio(refresh: bool = True, user_id: str = "public") -> dict:
 
     for hid, ticker, cname, qty, buy, added in rows:
         invested = qty * buy
-        live = live_prices.get(hid) if refresh else buy
+        live = _usable_price(live_prices.get(hid))
         if live is None:
-            live = buy   # fall back so we never crash
+            unpriced.append(ticker)
+            holdings.append({
+                "id": hid, "ticker": ticker, "company_name": cname,
+                "quantity": round(qty, 4), "buy_price": round(buy, 2),
+                "current_price": None,
+                "invested": round(invested, 2), "current_value": None,
+                "pnl": None, "pnl_pct": None,
+                "status": "price_unavailable",
+            })
+            continue
         current = qty * live
         pnl = current - invested
         pnl_pct = (pnl / invested * 100) if invested else 0.0
@@ -152,25 +182,34 @@ def get_portfolio(refresh: bool = True, user_id: str = "public") -> dict:
             "status": "profit" if pnl >= 0 else "loss",
         })
 
+    priced = [h for h in holdings if h["current_value"] is not None]
+
     # Allocation % (by current value) — done after totals are known
     for h in holdings:
-        h["allocation_pct"] = round(h["current_value"] / total_current * 100, 2) if total_current else 0.0
+        if h["current_value"] is None:
+            h["allocation_pct"] = None
+        else:
+            h["allocation_pct"] = round(h["current_value"] / total_current * 100, 2) if total_current else 0.0
 
+    # Holdings, but not one live price among them: no total can be stated.
+    none_priced = bool(holdings) and not priced
     total_pnl = total_current - total_invested
     total_pnl_pct = (total_pnl / total_invested * 100) if total_invested else 0.0
 
-    # Best / worst by % (only if we have holdings)
-    best = max(holdings, key=lambda x: x["pnl_pct"]) if holdings else None
-    worst = min(holdings, key=lambda x: x["pnl_pct"]) if holdings else None
+    # Best / worst by % (priced holdings only)
+    best = max(priced, key=lambda x: x["pnl_pct"]) if priced else None
+    worst = min(priced, key=lambda x: x["pnl_pct"]) if priced else None
 
     return {
         "holdings": holdings,
         "count": len(holdings),
-        "total_invested": round(total_invested, 2),
-        "total_current_value": round(total_current, 2),
-        "total_pnl": round(total_pnl, 2),
-        "total_pnl_pct": round(total_pnl_pct, 2),
-        "overall_status": "profit" if total_pnl >= 0 else "loss",
+        "priced_count": len(priced),
+        "unpriced": unpriced,
+        "total_invested": None if none_priced else round(total_invested, 2),
+        "total_current_value": None if none_priced else round(total_current, 2),
+        "total_pnl": None if none_priced else round(total_pnl, 2),
+        "total_pnl_pct": None if none_priced else round(total_pnl_pct, 2),
+        "overall_status": None if none_priced else ("profit" if total_pnl >= 0 else "loss"),
         "best_performer": {"ticker": best["ticker"], "pnl_pct": best["pnl_pct"]} if best else None,
         "worst_performer": {"ticker": worst["ticker"], "pnl_pct": worst["pnl_pct"]} if worst else None,
         "as_of": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),

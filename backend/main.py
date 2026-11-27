@@ -53,6 +53,7 @@ from news import get_stock_news, get_macro_news, get_market_wide_news, start_new
 from sentiment import score_headline, summarise_sentiment
 from watchlist import add_to_watchlist, remove_from_watchlist, get_watchlist
 from auth import current_user_id, current_user_email   # per-user data (returns 'public'/None when anonymous)
+from auth import require_user_id   # writes the caller's own data: never anonymous or a failed check (27 Nov 2026)
 from auth import require_admin   # owner-only actions; fails closed when no admin is configured
 from auth import require_mail_identity   # sends mail / stores an address: verified + confirmed only
 from auth import events_allowed   # product events: verified + 18+ confirmed only (V4-02, 19 Nov 2026)
@@ -107,8 +108,9 @@ _ALLOWED_ORIGINS = list(filter(None, [
 app.add_middleware(
     CORSMiddleware,
     # No cookies/credentials → any origin is fine for CORS. CORS is NOT access
-    # control: owner-only routes use Depends(require_admin), user data uses
-    # Depends(current_user_id) (access-control audit, 2026-10-17).
+    # control: owner-only routes use Depends(require_admin), user data is read
+    # with Depends(current_user_id) and written with Depends(require_user_id)
+    # (access-control audit, 2026-10-17; wrap-up review, 27 Nov 2026).
     # This avoids fragile exact-URL matching with Vercel's production + preview URLs.
     # (FRONTEND_URL is still honoured above for documentation/clarity.)
     allow_origins=["*"],
@@ -349,8 +351,8 @@ async def startup():
     try:
         from auth import auth_status
         _a = auth_status()
-        if not _a.get("verified"):
-            print(f"[auth] WARNING: {_a.get('detail')}")
+        if _a.get("warning") or not _a.get("verified"):
+            print(f"[auth] WARNING: {_a.get('warning') or _a.get('detail')}")
     except Exception as _e:
         print(f"[auth] WARNING: could not determine auth status: {_e}")
 
@@ -428,13 +430,16 @@ class SimAddRequest(BaseModel):
 class BacktestRequest(BaseModel):
     holdings: dict
     start_date: str
-    end_date:   str = None
+    # Optional[...] wherever the default is None: `str = None` accepts a
+    # missing key but answers an explicit null with a 422 (see
+    # StrategyCompareRequest; tests/explicit_null_fields_test.py, 27 Nov 2026).
+    end_date:   Optional[str] = None
     initial_value: float = 100_000
 
 class CompareRequest(BaseModel):
     scenarios: list          # [{name, holdings}, ...]
     start_date: str
-    end_date:   str = None
+    end_date:   Optional[str] = None
     initial_value: float = 100_000
 
 
@@ -456,13 +461,13 @@ class MomentumStudyRequest(BaseModel):
 
 class CorrelationStudyRequest(BaseModel):
     tickers: list
-    start_date: str = None
-    end_date:   str = None
+    start_date: Optional[str] = None
+    end_date:   Optional[str] = None
     period_months: int = 12
 
 class ScanRequest(BaseModel):
     tickers: list
-    weights: dict = None
+    weights: Optional[dict] = None
 
 class MVORequest(BaseModel):
     tickers: list
@@ -471,10 +476,10 @@ class MVORequest(BaseModel):
     min_weight: float = 0.0
     max_weight: float = 1.0
     risk_free_pct: float = 6.5     # RBI repo proxy; users can pick G-Sec/custom
-    current_weights: dict = None   # {ticker: weight%} of the portfolio you hold now
+    current_weights: Optional[dict] = None   # {ticker: weight%} of the portfolio you hold now
     turnover_lambda: float = 0.0   # >0 penalises trading away from current_weights
     # Capping each STOCK still allows 90% in one sector. This caps the sector.
-    max_sector_pct: float = None
+    max_sector_pct: Optional[float] = None
 
 class BLRequest(BaseModel):
     tickers: list
@@ -601,8 +606,10 @@ def stock_volatility_forecast(
 
 # ---------------------------------------------------------------------------
 # Thesis records (#4 in docs/PROPOSAL_PRODUCT_ADDITIONS_2026-09-23.md): the
-# signed-in user's own reasoning. Every route refuses anonymous visitors, and a
-# thesis belonging to someone else reads as "not found".
+# signed-in user's own reasoning. Every route refuses anonymous visitors, every
+# write also refuses a token that fails a check this server can make
+# (require_user_id, 27 Nov 2026), and a thesis belonging to someone else reads
+# as "not found".
 # ---------------------------------------------------------------------------
 
 def _thesis_user(user_id: str) -> str:
@@ -623,7 +630,7 @@ def _thesis_call(fn, *args):
 
 
 @app.post("/theses")
-def thesis_create(body: dict, user_id: str = Depends(current_user_id)):
+def thesis_create(body: dict, user_id: str = Depends(require_user_id)):
     """Open a thesis: stance, horizon, reasons, bear case and at least one
     'what would make me wrong' trigger."""
     from thesis_records import create
@@ -645,7 +652,7 @@ def thesis_get(thesis_id: int, user_id: str = Depends(current_user_id)):
 
 
 @app.post("/theses/{thesis_id}/revisions")
-def thesis_revise(thesis_id: int, body: dict, user_id: str = Depends(current_user_id)):
+def thesis_revise(thesis_id: int, body: dict, user_id: str = Depends(require_user_id)):
     """Change the view by adding a revision, which must say what changed.
     Earlier revisions are never edited."""
     from thesis_records import revise
@@ -653,13 +660,13 @@ def thesis_revise(thesis_id: int, body: dict, user_id: str = Depends(current_use
 
 
 @app.post("/theses/{thesis_id}/close")
-def thesis_close(thesis_id: int, body: dict, user_id: str = Depends(current_user_id)):
+def thesis_close(thesis_id: int, body: dict, user_id: str = Depends(require_user_id)):
     from thesis_records import close
     return _thesis_call(close, _thesis_user(user_id), thesis_id, (body or {}).get("reason"))
 
 
 @app.delete("/theses/{thesis_id}")
-def thesis_delete(thesis_id: int, user_id: str = Depends(current_user_id)):
+def thesis_delete(thesis_id: int, user_id: str = Depends(require_user_id)):
     """The user's own data: deletes the thesis and all its revisions."""
     from thesis_records import delete
     return _thesis_call(delete, _thesis_user(user_id), thesis_id)
@@ -772,7 +779,7 @@ def stock_sentiment(
 # ---------------------------------------------------------------------------
 
 @app.post("/watchlist/add")
-def watchlist_add(req: WatchlistAddRequest, user_id: str = Depends(current_user_id)):
+def watchlist_add(req: WatchlistAddRequest, user_id: str = Depends(require_user_id)):
     """Add an NSE ticker to the watchlist with price and sentiment alert settings."""
     result = add_to_watchlist(
         ticker=req.ticker,
@@ -794,7 +801,7 @@ def watchlist_get(refresh: bool = Query(True, description="Refresh live prices")
 
 @app.delete("/watchlist/remove")
 def watchlist_remove(ticker: str = Query(..., description="NSE ticker to remove"),
-                     user_id: str = Depends(current_user_id)):
+                     user_id: str = Depends(require_user_id)):
     """Remove a ticker from the watchlist."""
     result = remove_from_watchlist(ticker, user_id=user_id)
     if "error" in result:
@@ -807,7 +814,7 @@ def watchlist_remove(ticker: str = Query(..., description="NSE ticker to remove"
 # ---------------------------------------------------------------------------
 
 @app.post("/simulator/realtime/start")
-def sim_start(req: SimulationStartRequest, user_id: str = Depends(current_user_id)):
+def sim_start(req: SimulationStartRequest, user_id: str = Depends(require_user_id)):
     """
     Start a real-time paper trading simulation.
 
@@ -841,7 +848,8 @@ def sim_pnl(name: str, user_id: str = Depends(current_user_id)):
 def sim_history(name: str, user_id: str = Depends(current_user_id)):
     """
     P&L snapshot history for a simulation — use to draw a portfolio value chart.
-    A new snapshot is saved every time you call the /pnl endpoint.
+    A call to the P&L endpoint saves a snapshot, at most one per simulation
+    every 5 minutes (simulator.SNAPSHOT_EVERY, 27 Nov 2026).
     """
     result = get_simulation_history(name, user_id=user_id)
     if "error" in result:
@@ -856,7 +864,7 @@ def sim_list(user_id: str = Depends(current_user_id)):
 
 
 @app.post("/simulator/realtime/{name}/add")
-def sim_add(name: str, req: SimAddRequest, user_id: str = Depends(current_user_id)):
+def sim_add(name: str, req: SimAddRequest, user_id: str = Depends(require_user_id)):
     """
     Add (buy) a stock into a running simulation at today's live price, funded by
     fresh capital. Body: {"ticker": "INFY.NS", "amount": 10000}
@@ -868,7 +876,7 @@ def sim_add(name: str, req: SimAddRequest, user_id: str = Depends(current_user_i
 
 
 @app.post("/simulator/realtime/{name}/remove")
-def sim_remove(name: str, req: SimAddRequest, user_id: str = Depends(current_user_id)):
+def sim_remove(name: str, req: SimAddRequest, user_id: str = Depends(require_user_id)):
     """
     Remove (sell) a stock from a running simulation at today's live price and
     report realized P&L. Body: {"ticker": "INFY.NS"} (amount ignored).
@@ -880,7 +888,7 @@ def sim_remove(name: str, req: SimAddRequest, user_id: str = Depends(current_use
 
 
 @app.delete("/simulator/realtime/{name}")
-def sim_delete(name: str, user_id: str = Depends(current_user_id)):
+def sim_delete(name: str, user_id: str = Depends(require_user_id)):
     """Delete a real-time simulation and all its data."""
     result = delete_simulation(name, user_id=user_id)
     if "error" in result:
@@ -939,7 +947,7 @@ def sim_compare(req: CompareRequest):
 # ---------------------------------------------------------------------------
 
 @app.post("/simulator/portfolio/save")
-def simulator_portfolio_save(req: PortfolioSaveRequest, user_id: str = Depends(current_user_id)):
+def simulator_portfolio_save(req: PortfolioSaveRequest, user_id: str = Depends(require_user_id)):
     """Save a named portfolio for future backtesting."""
     result = save_portfolio(req.name, req.holdings, user_id=user_id)
     if "error" in result:
@@ -1067,7 +1075,7 @@ class HoldingRequest(BaseModel):
     buy_price: float
 
 @app.post("/portfolio/add")
-def portfolio_add(req: HoldingRequest, user_id: str = Depends(current_user_id)):
+def portfolio_add(req: HoldingRequest, user_id: str = Depends(require_user_id)):
     """Add a real holding (ticker, quantity, buy price)."""
     result = add_holding(req.ticker, req.quantity, req.buy_price, user_id=user_id)
     if "error" in result:
@@ -1081,7 +1089,7 @@ def portfolio_get(refresh: bool = Query(True), user_id: str = Depends(current_us
 
 @app.delete("/portfolio/remove")
 def portfolio_remove(id: int = Query(..., description="Holding id to remove"),
-                     user_id: str = Depends(current_user_id)):
+                     user_id: str = Depends(require_user_id)):
     """Remove a holding by id."""
     result = remove_holding(id, user_id=user_id)
     if "error" in result:
@@ -1514,7 +1522,7 @@ class BuyRequest(BaseModel):
 
 
 @app.post("/simulator/realtime/{name}/deposit")
-def sim_deposit(name: str, req: CashRequest, user_id: str = Depends(current_user_id)):
+def sim_deposit(name: str, req: CashRequest, user_id: str = Depends(require_user_id)):
     """Pay cash into a simulation. It sits uninvested until it buys something."""
     from simulator import deposit
     r = deposit(name, req.amount, user_id=user_id)
@@ -1524,7 +1532,7 @@ def sim_deposit(name: str, req: CashRequest, user_id: str = Depends(current_user
 
 
 @app.post("/simulator/realtime/{name}/withdraw")
-def sim_withdraw(name: str, req: CashRequest, user_id: str = Depends(current_user_id)):
+def sim_withdraw(name: str, req: CashRequest, user_id: str = Depends(require_user_id)):
     """Take cash out — only cash that is actually there."""
     from simulator import withdraw
     r = withdraw(name, req.amount, user_id=user_id)
@@ -1534,7 +1542,7 @@ def sim_withdraw(name: str, req: CashRequest, user_id: str = Depends(current_use
 
 
 @app.post("/simulator/realtime/{name}/buy")
-def sim_buy_from_cash(name: str, req: BuyRequest, user_id: str = Depends(current_user_id)):
+def sim_buy_from_cash(name: str, req: BuyRequest, user_id: str = Depends(require_user_id)):
     """
     Buy with money already in the simulation, refusing to overspend.
 
@@ -1742,7 +1750,12 @@ class CorrelationOverTimeRequest(BaseModel):
 
 class StrategyCompareRequest(BaseModel):
     tickers: list
-    current_weights: dict = None
+    # Optional: Advanced > Methods sent current_weights null whenever a holding
+    # had no live price, and `dict = None` answered that with a 422 ("Input
+    # should be a valid dictionary"), so no method was compared at all instead
+    # of compare() leaving out only the "Your portfolio" row (review round 3,
+    # 27 Nov 2026). The page now leaves the key out too; null means the same.
+    current_weights: Optional[dict] = None
     initial_value: float = 100000
 
 
@@ -2291,7 +2304,7 @@ def factor_divergence_read(ticker: str = Query(...),
 
 class FreezeRequest(BaseModel):
     version: str
-    notes: str = None
+    notes: Optional[str] = None
 
 
 @app.post("/strategy/freeze")
@@ -2788,7 +2801,7 @@ class ShareRequest(BaseModel):
 
 
 @app.post("/share/create")
-def share_create(req: ShareRequest, user_id: str = Depends(current_user_id)):
+def share_create(req: ShareRequest, user_id: str = Depends(require_user_id)):
     """Publish one simulation as a public read-only link. Opt-in, revocable."""
     from share import create_share
     r = create_share(req.sim_name, user_id=user_id)
@@ -2798,7 +2811,7 @@ def share_create(req: ShareRequest, user_id: str = Depends(current_user_id)):
 
 
 @app.post("/share/revoke")
-def share_revoke(req: ShareRequest, user_id: str = Depends(current_user_id)):
+def share_revoke(req: ShareRequest, user_id: str = Depends(require_user_id)):
     from share import revoke_share
     return revoke_share(req.sim_name, user_id=user_id)
 
@@ -2854,7 +2867,7 @@ def me_alert_opt_in(me: dict = Depends(require_mail_identity)):
 
 
 @app.delete("/me/alert-pref")
-def me_alert_opt_out(user_id: str = Depends(current_user_id)):
+def me_alert_opt_out(user_id: str = Depends(require_user_id)):
     """Opt out of watchlist alerts — deletes the stored address and the
     alert history (which stocks were last alerted; review fix, 19 Nov 2026)."""
     from user_prefs import alert_opt_out
@@ -2868,22 +2881,28 @@ def me_alert_opt_out(user_id: str = Depends(current_user_id)):
 
 
 @app.delete("/me/email-pref")
-def me_email_opt_out(user_id: str = Depends(current_user_id)):
+def me_email_opt_out(user_id: str = Depends(require_user_id)):
     """Opt out — deletes the address rather than flagging it."""
     from user_prefs import opt_out
     return opt_out(user_id)
 
 
 @app.delete("/me/account")
-def me_delete_account(body: dict, user_id: str = Depends(current_user_id)):
+def me_delete_account(body: dict, user_id: str = Depends(current_user_id),
+                      authorization: Optional[str] = Header(default=None)):
     """Erase the signed-in user's data and sign-in record (DPDP right to erasure).
-    The body must be {"confirm": "DELETE"}, so a stray request cannot do it."""
+    The body must be {"confirm": "DELETE"}, so a stray request cannot do it.
+
+    Refused like every other write (account_deletion.refusal, same causes as
+    require_user_id) but in its own words, e.g. "account deletion is
+    unavailable" with 503 when the server cannot verify sign-ins, instead of a
+    401 "Sign in" that no sign-in can fix (wrap-up review, 27 Nov 2026)."""
     from account_deletion import delete_account
     if (body or {}).get("confirm") != "DELETE":
         raise HTTPException(status_code=400, detail='Send {"confirm": "DELETE"} to delete your account.')
-    r = delete_account(user_id)
+    r = delete_account(user_id, authorization=authorization)
     if "error" in r:
-        raise HTTPException(status_code=401, detail=r["error"])
+        raise HTTPException(status_code=r.get("status", 401), detail=r["error"])
     return r
 
 

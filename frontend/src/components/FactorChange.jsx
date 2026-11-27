@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { getFactorDivergence } from '../api'
 import Spinner from './Spinner'
+import { PanelError } from './LoadState'
 import { DateText } from './Dates'
 
 /**
@@ -27,7 +28,7 @@ const pretty = f => f.replace(/_/g, ' ')
 
 export default function FactorChange({ ticker }) {
   const [days, setDays] = useState(30)
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['factorChange', ticker, days],
     queryFn: () => getFactorDivergence(ticker, days),
     enabled: !!ticker,
@@ -37,6 +38,13 @@ export default function FactorChange({ ticker }) {
 
   if (!ticker) return null
   if (isLoading) return <div className="card"><Spinner size="sm" /></div>
+  if (isError && !data) {
+    return (
+      <PanelError title="What’s changing?" error={error} onRetry={refetch} retrying={isFetching}>
+        Couldn&apos;t load how this stock&apos;s factors changed over the last {days} days.
+      </PanelError>
+    )
+  }
   if (!data) return null
 
   const notReady = data.status === 'no_history' || data.status === 'too_short'

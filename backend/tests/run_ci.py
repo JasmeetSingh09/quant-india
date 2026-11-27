@@ -110,7 +110,11 @@ SUITES = [
     ("access_control_test.py",              30, 300),
     ("mail_and_limiter_test.py",            51, 300),   # V4-03/14/16 + Codex R1-R7, 18 Nov 2026
     ("alerts_consent_test.py",              73, 300),   # V4-04/R4 + V4-02 + not-advice line + review fixes, 19 Nov 2026
-    ("account_deletion_test.py",            36, 300),
+    ("account_deletion_test.py",            71, 300),   # + not-configured 503 wording, + 'unverified:<id>' rows, 27 Nov 2026
+    ("user_write_auth_test.py",            278, 300),   # write gate + aud check; setup limits never refuse a save; id-change caveats, 27 Nov 2026
+    ("missing_price_test.py",               35, 120),   # no buy-price or fixed-USD/INR stand-ins, 27 Nov 2026
+    ("sim_write_bounds_test.py",            21, 300),   # snapshot throttle, challenge size and row cap, dot names, 27 Nov 2026
+    ("explicit_null_fields_test.py",        17, 300),   # a field that defaults to None takes null (Methods tab 422), 27 Nov 2026
     ("memory_release_test.py",               5,  60),
     ("scan_completeness_test.py",           11, 120),
     ("sentiment_zero_weight_test.py",        8, 120),

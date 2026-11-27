@@ -13,11 +13,36 @@ write-ups for that). The suites are deterministic and offline:
 cd backend
 python tests/test_core_properties.py         # ~81,000 assertions
 python tests/test_new_algorithms_stress.py   # ~87,000 assertions
-python tests/test_modules_integration.py     # import-safety + integration
-python tests/run_ci.py                       # the whole backend suite (52 suites)
+python tests/run_ci_selftest.py              # proves the gate below can still fail
+python tests/run_ci.py                       # the whole backend gate: 80 suites, ~171,000 checks, about 5 min
 ```
 
-The frontend has no test script. `cd frontend && npm run build` checks that it compiles.
+`tests/test_modules_integration.py` (import safety and integration) is not offline, so it is
+not in that list or in the gate: it makes two network calls, and it loads the real FinBERT
+model, so it needs PyTorch (see [Local setup](#2-backend)) and downloads the model the first
+time. `backend/tests/CI_SUITES.md` lists it with the other suites that reach the network.
+
+Run the backend tests on **Python 3.12**, the version in `backend/Dockerfile` and CI. The
+pinned `numpy==1.26.4` has no wheel for newer versions (it will not install on 3.14), so make a
+3.12 virtual environment as in [Local setup](#2-backend) and add `httpx`, which FastAPI's test
+client needs. `run_ci.py` blocks the network itself, so no suite calls Yahoo, NSE, Supabase or a
+news API. Its list of suites is `SUITES` in `backend/tests/run_ci.py`; a new test file must be
+added there.
+
+The frontend has offline tests too (plain `node --test`, no extra packages): the URL-encoding
+guard that keeps tickers such as `M&M.NS` in one piece (`src/lib/query.test.js`,
+`src/api.urls.test.js`), a check of `frontend/.env.example`, and the portfolio-weight helper
+(`src/lib/portfolioWeights.test.js`).
+
+```bash
+cd frontend
+npm test          # offline node tests
+npm run build     # checks that it compiles
+```
+
+`npm test` needs Node 22.15 or newer to run every test. On older Node, the part of
+`src/api.urls.test.js` that loads the real `api.js` is skipped, with a note saying why. CI runs
+the backend gate, `npm test` and the build on every push.
 
 See **[VALIDATION.md](VALIDATION.md)** for each model's formulation, how it was
 validated, its assumptions, and its known limitations — and
@@ -47,7 +72,7 @@ Ranks NSE stocks on four quantitative factors — **momentum**, **quality**, **v
 
 ## Tech stack
 
-**Backend** — Python 3.11, FastAPI, yfinance, FinBERT (sentiment), GARCH (arch), XGBoost, scipy/statsmodels, APScheduler
+**Backend** — Python 3.12, FastAPI, yfinance, FinBERT (sentiment), GARCH (arch), XGBoost, scipy/statsmodels, APScheduler
 
 **Frontend** — React 18, Vite, Tailwind CSS, Recharts, TanStack Query, React Router v6
 
@@ -56,9 +81,9 @@ Ranks NSE stocks on four quantitative factors — **momentum**, **quality**, **v
 ## Local setup
 
 ### Prerequisites
-- Python 3.11+
-- Node.js 18+
-- A free [NewsAPI](https://newsapi.org) key
+- Python 3.12 (production and CI use it; newer versions cannot install the pinned numpy)
+- Node.js 22 (what CI uses; `npm test` needs 22.15 or newer)
+- Optional: a free [NewsAPI](https://newsapi.org) key. Without one, news comes from RSS feeds.
 
 ### 1. Clone
 
@@ -71,22 +96,19 @@ cd quant-india
 
 ```bash
 cd backend
-python -m venv venv
-# Windows:
-venv\Scripts\activate
-# macOS/Linux:
-source venv/bin/activate
+py -3.12 -m venv venv          # macOS/Linux: python3.12 -m venv venv
+venv\Scripts\activate          # macOS/Linux: source venv/bin/activate
 
 pip install -r requirements.txt
+pip install torch --index-url https://download.pytorch.org/whl/cpu   # PyTorch, CPU build (see the note below)
+pip install httpx              # only needed to run the tests
 
 cp .env.example .env
-# Edit .env and add your NEWS_API_KEY (names only listed below)
+# Every name is listed there with a comment. Empty means the default, and for
+# local development they can all stay empty.
 ```
 
-> **GPU note:** `requirements.txt` installs the CPU build of PyTorch. If you have an NVIDIA GPU, replace the `torch` line with:
-> ```
-> pip install torch --index-url https://download.pytorch.org/whl/cu124
-> ```
+> **PyTorch note:** `requirements.txt` leaves PyTorch out on purpose, to avoid the 2 GB CUDA build (the `Dockerfile` installs the CPU build from PyTorch's own index), so install it with the line above. Without it the backend stops at startup with `No module named 'torch'`, because `main.py` loads the FinBERT sentiment model. The backend gate does not need it: CI runs the gate without PyTorch. If you have an NVIDIA GPU, install the CUDA build instead of the CPU one, with the command for your CUDA version from [pytorch.org](https://pytorch.org/get-started/locally/). FinBERT then uses the GPU by itself.
 
 ```bash
 uvicorn main:app --reload --port 8000
@@ -102,33 +124,42 @@ npm install
 npm run dev
 ```
 
-Frontend is live at `http://localhost:5173`. The Vite dev server proxies `/api` to `localhost:8000` automatically.
+Frontend is live at `http://localhost:5173`. The Vite dev server proxies `/api` to `localhost:8000` automatically. Locally the frontend needs no settings; to set any, copy `frontend/.env.example` to `frontend/.env.local`.
 
 ### Environment variables
 
-Backend (`backend/.env`, copy from `backend/.env.example`; set on Render in production):
+Names only: the values are never in the code. `backend/.env.example` and `frontend/.env.example` list every variable their part of the app reads, with a comment for each.
 
-| Variable | Required | Description |
+Backend (`backend/.env`, copied from `backend/.env.example`; in production, set in Render's Environment):
+
+| Variable | Needed | What it does |
 |---|---|---|
-| `NEWS_API_KEY` | Yes | [newsapi.org](https://newsapi.org) free key |
-| `GMAIL_ADDRESS` | No | Gmail address that sends alerts |
-| `GMAIL_APP_PASSWORD` | No | Gmail app password (not your main password) |
-| `FRONTEND_URL` / `BACKEND_URL` | No | Set in production for CORS and email links |
-| `SUPABASE_URL` | Production | Your Supabase project URL. Needed so the backend can verify sign-in tokens. Without it, account deletion is switched off on purpose. |
-| `SUPABASE_JWT_SECRET` | Production | Supabase JWT secret (Project Settings, API) used to verify sign-in tokens |
-| `DATABASE_URL` | No | Supabase Postgres connection string. If empty, the app uses a local SQLite file |
-| `ADMIN_TOKEN` | No | Secret that protects the admin and maintenance endpoints |
-| `ADMIN_USER_IDS` | No | Comma-separated user ids allowed to use admin endpoints |
+| `SUPABASE_URL` | Production | Supabase project URL. Verifies ES256/RS256 sign-in tokens (JWKS) and looks up a user's e-mail. ES256/RS256 also needs the `cryptography` package, which `requirements.txt` and the production lock do not install yet |
+| `SUPABASE_JWT_SECRET` | Production | The project's legacy JWT secret. Verifies HS256 sign-in tokens |
+| `SUPABASE_ANON_KEY` | No | Publishable (anon) key, sent when the backend looks up the caller's own e-mail |
+| `DATABASE_URL` | Production | Supabase Postgres connection string (production uses it). Empty: a local SQLite file |
+| `ADMIN_TOKEN` | No | Random secret of 32+ characters for the owner-only routes, sent as the `X-Admin-Token` header |
+| `ADMIN_USER_IDS` | No | Comma-separated Supabase user ids whose verified sign-in counts as admin |
+| `NEWS_API_KEY` | No | NewsAPI key. Empty: NewsAPI is skipped and news comes from RSS feeds |
+| `GMAIL_ADDRESS` | No | Gmail address that sends watchlist alerts and the weekly summary, only to each user's own confirmed, opted-in address |
+| `GMAIL_APP_PASSWORD` | No | Gmail app password, not the account password |
+| `FRONTEND_URL` | No | The website's URL, listed for CORS. CORS currently allows any origin (the API uses no cookies), so it changes nothing today |
+| `NSE_COLLECTION`, `BSE_COLLECTION` | No | Leave empty. They switch on NSE and BSE downloads, which are paused (`AGENTS.md` hard rules 1 and 2) |
+| `DATA_DIR` | No | Folder for state files and the SQLite database. Default `backend/data`; `/app/data` on the Render disk. Leave it unset, not empty |
 
-Frontend (`frontend/.env`, or Vercel Environment Variables):
+**Sign-in checks.** With neither `SUPABASE_URL` nor `SUPABASE_JWT_SECRET` set (fine for local development), sign-ins are not verified: saving still works, with users told apart by unverified token claims, but e-mail and account deletion are refused. Without a sign-in, saving or changing user data gets a 401. `GET /` shows which kinds of sign-in token the server can verify, with a `warning` for each kind it cannot. A token of a kind it cannot verify still saves, under `unverified:<id>`, and could have been made up by anyone (see Known limitations). On a server people already use:
+- Setting or changing either key, or installing `cryptography`, can change a signed-in user's id. What they saved as `unverified:<id>` then stops showing, and nothing moves it across. Moving those rows is the owner's decision, because a forged sign-in could have written some of them.
+- `GET /` cannot tell a wrong `SUPABASE_JWT_SECRET` from the right one. With a wrong one, every save by a user with an HS256 sign-in fails with 401 "could not be verified". After setting or changing it, save one stock while signed in.
 
-| Variable | Required | Description |
+Frontend (`frontend/.env.local`, copied from `frontend/.env.example`; in production, set in the host's Environment Variables). Vite builds these into the public JavaScript bundle, so never put a secret here:
+
+| Variable | Needed | What it does |
 |---|---|---|
-| `VITE_API_URL` | Production | URL of the Render backend (blank locally: Vite proxies `/api`) |
-| `VITE_SUPABASE_URL` | No | Supabase project URL (a built-in fallback exists) |
-| `VITE_SUPABASE_ANON_KEY` | No | Supabase publishable key (a built-in fallback exists) |
+| `VITE_API_URL` | Production | URL of the Render backend. Leave it empty only locally, where Vite proxies `/api`. A deployed site without it sends every call to the static host, and pages show "nothing to show" instead of an error |
+| `VITE_SUPABASE_URL` | No | Supabase project URL. Empty: the one built into `src/supabaseClient.js` |
+| `VITE_SUPABASE_ANON_KEY` | No | Supabase publishable key, public by design. Empty: the built-in one |
 
-Never commit a real `.env` file. It is gitignored.
+Never commit a real `.env` or `.env.local` file. Both are gitignored.
 
 ---
 
@@ -137,11 +168,14 @@ Never commit a real `.env` file. It is gitignored.
 Full step-by-step in [DEPLOY.md](DEPLOY.md).
 
 **Quick summary:**
-- Backend → [Render](https://render.com) (Docker, Standard plan — 2 GB RAM needed for FinBERT)
-- Frontend → [Vercel](https://vercel.com) (free, auto-detects Vite)
+- Backend → [Render](https://render.com) (Docker, Standard plan — 2 GB RAM needed for FinBERT). Set every backend variable marked "Production" in the table above.
+- Frontend → [Vercel](https://vercel.com) (free, auto-detects Vite). Set `VITE_API_URL`.
 
-After a change: commit it, push to `main`, and Render and Vercel redeploy
-automatically. See [HANDOVER.md](HANDOVER.md) for who owns which account.
+Pushing to `main` deploys both: Render and Vercel redeploy automatically. So push or merge
+to `main` only with the owner's approval, and never between 00:02 and 03:00 UTC (05:32–08:30
+IST), while the nightly scan runs (`AGENTS.md` rule 4). After a deploy, run the read-only checks
+under "How to check your work" in [AGENTS.md](AGENTS.md), then save one stock while signed in.
+See [HANDOVER.md](HANDOVER.md) for who holds which account.
 
 ---
 
@@ -153,7 +187,8 @@ quant-india/
 │   ├── main.py              # FastAPI app, all route definitions
 │   ├── requirements.txt
 │   ├── Dockerfile
-│   ├── .env.example
+│   ├── .env.example         # every variable the backend reads (names only)
+│   ├── tests/               # run_ci.py (the offline gate) and its suites
 │   └── modules/
 │       ├── alpha_model.py       # 4-factor alpha scoring (fixed weights)
 │       ├── metrics.py           # Valuation, Piotroski, DuPont, health score
@@ -166,20 +201,23 @@ quant-india/
 │       ├── news.py / rss_news.py   # NewsAPI + RSS feed aggregation
 │       └── ...
 └── frontend/
+    ├── .env.example             # the three VITE_ variables (names only)
     ├── src/
     │   ├── App.jsx              # Routes
-    │   ├── api.js               # All Axios calls
+    │   ├── api.js               # All Axios calls (query values encoded by lib/query.js)
+    │   ├── lib/                 # query.js, portfolioWeights.js and their *.test.js
     │   ├── pages/
     │   │   ├── Dashboard.jsx
     │   │   ├── StockExplorer.jsx   # Stocks list + detail (combined)
     │   │   ├── MyStocks.jsx
     │   │   ├── Simulator.jsx
     │   │   ├── PortfolioLab.jsx
-    │   │   ├── QuantResearch.jsx
+    │   │   ├── Advanced.jsx        # Validation, methods, research, risk, factors, pairs, options
     │   │   ├── Markets.jsx
     │   │   └── Calculators.jsx
     │   └── components/
     │       ├── Sidebar.jsx
+    │       ├── LoadState.jsx       # shared error, empty and "old data" messages
     │       ├── AlphaMeter.jsx
     │       ├── StatCard.jsx
     │       └── ...
@@ -190,9 +228,10 @@ quant-india/
 
 ## Known limitations
 
-- **Ephemeral storage on Render** — watchlist and saved simulations reset on redeploy. Add a persistent disk to fix.
+- **Storage** — production keeps its data in Supabase Postgres (`DATABASE_URL`), so it survives redeploys. Without `DATABASE_URL` the backend uses a SQLite file, which on Render survives a redeploy only on the persistent disk that `render.yaml` adds.
+- **Sign-in checks on the production image** — it does not install `cryptography`, so ES256/RS256 sign-in tokens cannot be verified there yet. Until then the server cannot tell a real ES256/RS256 sign-in from a made-up one: both can save, under `unverified:<id>`, so anyone who knows the id of a user signed in that way can read and change what that user saved. See Known issues in [HANDOVER.md](HANDOVER.md) before changing that.
 - **NSE stock-list download** may be blocked from some cloud IPs; a built-in fallback covers the major stocks.
-- **~30-60 s cold start** after the backend idles (FinBERT reload). Top Picks specifically warns about this.
+- **~30-60 s cold start** after the backend idles (FinBERT reload).
 - Data is sourced from yfinance (delayed ~15 min during market hours) and NewsAPI. Not for live trading.
 
 ---

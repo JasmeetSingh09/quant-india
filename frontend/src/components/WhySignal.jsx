@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { getAlphaScore, getSignalHistory, getPredictionTrack } from '../api'
 import Spinner from './Spinner'
+import { PanelError } from './LoadState'
 import { EvidenceBadge } from './Evidence'
 import { signalLabel, rankBadgeClass, scoreTextClass } from '../signalLabel'
 import { isRefused } from '../factorRefusal'
@@ -30,7 +31,7 @@ const FACTOR_LABEL = { momentum: 'Momentum', quality: 'Quality',
 const pct = v => v == null ? '—' : `${v > 0 ? '+' : ''}${Number(v).toFixed(2)}%`
 
 export default function WhySignal({ ticker }) {
-  const { data: alpha, isLoading } = useQuery({
+  const { data: alpha, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['alphaScore', ticker],
     queryFn: () => getAlphaScore(ticker),
     staleTime: 15 * 60 * 1000,
@@ -52,6 +53,13 @@ export default function WhySignal({ ticker }) {
   })
 
   if (isLoading) return <div className="card"><Spinner size="sm" /></div>
+  if (isError && !alpha) {
+    return (
+      <PanelError title="Why this signal?" error={error} onRetry={refetch} retrying={isFetching}>
+        Couldn&apos;t load what drives this signal.
+      </PanelError>
+    )
+  }
   if (!alpha || alpha.error) return null
 
   const contrib = alpha.contributions || {}

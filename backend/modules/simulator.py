@@ -429,6 +429,12 @@ def start_simulation(
         return {"error": "Simulation name is required"}
     if "/" in name or "\\" in name:
         return {"error": "Simulation name cannot contain slashes"}
+    # "." and ".." are dot segments: a browser resolves them out of the URL
+    # even when encoded (/simulator/realtime/.. becomes /simulator/), so such
+    # a simulation could be listed but never opened, shared or deleted
+    # (wrap-up review round 2, 27 Nov 2026).
+    if name in (".", ".."):
+        return {"error": "Simulation name cannot be '.' or '..'"}
     if len(name) > 60:
         return {"error": "Simulation name must be 60 characters or fewer"}
 
@@ -613,6 +619,38 @@ def _market_note(positions: list) -> str | None:
             f"positions, shown in the breakdown above.")
 
 
+SNAPSHOT_EVERY = timedelta(minutes=5)
+# (user_id, sim name) -> when its last snapshot was saved, so the check costs
+# no query in the steady state: sim_snapshots has no index, and the leaderboard
+# values every simulation in one pass. A miss (start-up, eviction) reads the
+# stored stamp once.
+_LAST_SNAPSHOT = BoundedCache(5000, "simulator._LAST_SNAPSHOT")
+
+
+def _stamp(value):
+    """A stored snapshot_at as a datetime, or None when it cannot be read.
+    Stamps are naive ISO strings from datetime.now(), as written below."""
+    try:
+        return datetime.fromisoformat(str(value)) if value else None
+    except (ValueError, TypeError):
+        return None             # an unreadable stamp must not stop the chart
+
+
+def _snapshot_due(conn, name: str, user_id: str, now_iso: str) -> bool:
+    """True when this simulation has no snapshot in the last SNAPSHOT_EVERY."""
+    key = (user_id, name)
+    last = _LAST_SNAPSHOT.get(key)
+    if last is None:
+        row = conn.execute(
+            "SELECT MAX(snapshot_at) FROM sim_snapshots WHERE sim_name = ? AND user_id = ?",
+            (name, user_id)).fetchone()
+        last = _stamp(row[0] if row else None)
+        if last is not None:
+            _LAST_SNAPSHOT[key] = last
+    now = _stamp(now_iso)
+    return last is None or now is None or now - last >= SNAPSHOT_EVERY or now < last
+
+
 def get_simulation_pnl(name: str, user_id: str = "public") -> dict:
     """
     Fetch live prices for all positions in a simulation and compute P&L.
@@ -715,13 +753,21 @@ def get_simulation_pnl(name: str, user_id: str = "public") -> dict:
     total_pnl_inr = total_current - initial_value
     total_pnl_pct = (total_pnl_inr / initial_value) * 100 if initial_value else 0
 
-    # Save snapshot for P&L chart
+    # Save snapshot for P&L chart, at most one per simulation per
+    # SNAPSHOT_EVERY. Every caller of this function records one: the owner's
+    # page (polling each minute), a public share link, the leaderboard, the
+    # weekly digest, and GET /simulator/realtime/{name}, which needs no
+    # sign-in. So any script could grow sim_snapshots without bound, the shared
+    # "public" simulations' charts included; only the rate limiter slowed it
+    # (wrap-up review round 2, 27 Nov 2026).
     now = datetime.now().isoformat()
     conn2 = get_conn()
-    conn2.execute(
-        "INSERT INTO sim_snapshots (user_id, sim_name, snapshot_at, total_value, pnl_pct) VALUES (?, ?, ?, ?, ?)",
-        (user_id, name, now, round(total_current, 2), round(total_pnl_pct, 2))
-    )
+    if _snapshot_due(conn2, name, user_id, now):
+        conn2.execute(
+            "INSERT INTO sim_snapshots (user_id, sim_name, snapshot_at, total_value, pnl_pct) VALUES (?, ?, ?, ?, ?)",
+            (user_id, name, now, round(total_current, 2), round(total_pnl_pct, 2))
+        )
+        _LAST_SNAPSHOT[(user_id, name)] = datetime.fromisoformat(now)
     conn2.execute("UPDATE simulations SET last_checked = ? WHERE name = ? AND user_id = ?",
                   (now, name, user_id))
     conn2.commit()
@@ -1177,6 +1223,9 @@ def delete_simulation(name: str, user_id: str = "public") -> dict:
     conn.execute("DELETE FROM shared_portfolios WHERE sim_name = ? AND user_id = ?", (name, user_id))
     conn.commit()
     conn.close()
+    # Its snapshots are gone, so a new simulation under this name starts its
+    # chart at once rather than after the old one's window.
+    _LAST_SNAPSHOT.pop((user_id, name), None)
     return {"status": "deleted", "name": name}
 
 
@@ -1808,19 +1857,43 @@ def get_challenges() -> list:
     return CHALLENGES
 
 
+CHALLENGE_PICK_MAX_CHARS = 1000
+# Rows kept in challenge_entries. The size cap bounds one answer; this bounds
+# how many: the route needs no sign-in, so a script looping it (the "light"
+# budget, 180 a minute per caller and 1,200 per network) grew the table without
+# end (review round 2, 27 Nov 2026). Nothing reads these rows yet, and a real
+# answer is about 20 characters, so 20,000 of them is years of honest use and
+# at most about 20 MB of oversized ones.
+CHALLENGE_ENTRIES_MAX = 20_000
+
+
 def submit_challenge(challenge_id: str, user_pick: dict) -> dict:
     _init_db()
     challenge = next((c for c in CHALLENGES if c["id"] == challenge_id), None)
     if not challenge:
         return {"error": f"Challenge '{challenge_id}' not found"}
+    # Anyone may answer (public by design, access_control_test.PUBLIC_COMPUTE),
+    # so an answer is stored only up to a size a real one never reaches: the
+    # body had no limit, and one request could store megabytes (wrap-up review
+    # round 2, 27 Nov 2026). An answer is a pick such as {"sector": "IT"}.
+    pick = json.dumps(user_pick)
+    if len(pick) > CHALLENGE_PICK_MAX_CHARS:
+        return {"error": f"That answer is too long ({len(pick):,} characters; "
+                         f"the limit is {CHALLENGE_PICK_MAX_CHARS:,})."}
     now = datetime.now().isoformat()
     conn = get_conn()
-    conn.execute(
-        "INSERT INTO challenge_entries (challenge_id, user_pick, submitted_at) VALUES (?,?,?)",
-        (challenge_id, json.dumps(user_pick), now)
-    )
-    conn.commit()
-    conn.close()
+    try:
+        kept = conn.execute("SELECT COUNT(*) FROM challenge_entries").fetchone()[0]
+        # Past the cap the answer is still marked below, just not kept.
+        stored = (kept or 0) < CHALLENGE_ENTRIES_MAX
+        if stored:
+            conn.execute(
+                "INSERT INTO challenge_entries (challenge_id, user_pick, submitted_at) VALUES (?,?,?)",
+                (challenge_id, pick, now)
+            )
+            conn.commit()
+    finally:
+        conn.close()
     feedback = {}
     if challenge_id == "macro_event" and "sector" in user_pick:
         correct = challenge["correct_sector"]
@@ -1833,7 +1906,7 @@ def submit_challenge(challenge_id: str, user_pick: dict) -> dict:
         }
     return {
         "status": "submitted", "challenge_id": challenge_id,
-        "submitted_at": now,
+        "submitted_at": now, "stored": stored,
         "feedback": feedback or {"message": "Check back after the challenge expires for results."},
     }
 

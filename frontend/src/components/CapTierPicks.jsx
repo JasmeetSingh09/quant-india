@@ -5,6 +5,7 @@ import { Link } from 'react-router-dom'
 import { getUniverseTop } from '../api'
 import { signalLabel, SIGNAL_TITLE, rankBadgeClass, scoreTextClass } from '../signalLabel'
 import Spinner from './Spinner'
+import { LoadError, StaleNote } from './LoadState'
 
 // Each factor's contribution is weight x score x 100, and the weights are not
 // equal — so the bars do NOT share one scale. Momentum can reach +/-35 while
@@ -144,14 +145,27 @@ function PickList({ title, rows }) {
  */
 export default function CapTierPicks({ n = 10 }) {
   const [tier, setTier] = useState('large_cap')
-  const { data, isLoading, isError } = useQuery({
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['universeTop', n],
     queryFn: () => getUniverseTop(n),
     staleTime: 15 * 60 * 1000,
   })
 
   if (isLoading) return <div className="card"><Spinner size="sm" /></div>
-  if (isError) return null
+  // `if (isError) return null` removed the Dashboard's main section with no
+  // word, and since React Query keeps loaded data when a background refresh
+  // fails, it also hid a card that had loaded fine (27 Nov 2026). Now a first
+  // load that fails says so; a failed refresh keeps the card, marked below.
+  if (isError && !data) {
+    return (
+      <div className="card space-y-3">
+        <h2 className="text-lg font-semibold text-white">Top picks by company size</h2>
+        <LoadError error={error} onRetry={refetch} retrying={isFetching}>
+          Couldn&apos;t load the rankings.
+        </LoadError>
+      </div>
+    )
+  }
 
   const block = data?.[tier] || { buys: [], avoids: [], scored: 0 }
   const active = TIERS.find(t => t.key === tier)
@@ -172,6 +186,11 @@ export default function CapTierPicks({ n = 10 }) {
           score in each; saying which is which is the whole point. */}
       <ScoreProvenance mode="cycle" cycle={data?.serving_cycle}
                        asOf={data?.scan?.finished_at} />
+      {isError && (
+        <StaleNote onRetry={refetch} retrying={isFetching}>
+          Couldn&apos;t refresh the rankings just now. These are the ones that loaded earlier.
+        </StaleNote>
+      )}
 
       {/* Tier selector */}
       <div className="flex flex-wrap gap-1">

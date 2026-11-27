@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { getAnomaly, getEvents } from '../api'
 import { AlertTriangle, Newspaper, Calendar } from 'lucide-react'
+import { PanelError } from './LoadState'
 
 /**
  * StockContext — what is happening to this company, deliberately without a score.
@@ -15,22 +16,38 @@ import { AlertTriangle, Newspaper, Calendar } from 'lucide-react'
  * for a large one.
  */
 export default function StockContext({ ticker }) {
-  const { data: anom } = useQuery({
+  const anomQ = useQuery({
     queryKey: ['anomaly', ticker],
     queryFn: () => getAnomaly(ticker),
     staleTime: 30 * 60 * 1000,
     retry: false,
   })
-  const { data: ev } = useQuery({
+  const evQ = useQuery({
     queryKey: ['events', ticker],
     queryFn: () => getEvents(ticker),
     staleTime: 30 * 60 * 1000,
     retry: false,
   })
+  const anom = anomQ.data
+  const ev = evQ.data
 
   const hasAnom = anom?.checked && anom?.unusual
   const hasEv = ev?.checked && (ev.earnings || ev.n_headlines > 0)
-  if (!hasAnom && !hasEv) return null
+  // This panel shows only when something is going on, so a failed check used
+  // to read as "nothing unusual, no results due" (27 Nov 2026). Say which
+  // check could not be made instead.
+  const failed = [anomQ.isError && !anom && 'unusual moves', evQ.isError && !ev && 'upcoming results and news']
+    .filter(Boolean)
+  if (!hasAnom && !hasEv) {
+    if (!failed.length) return null
+    return (
+      <PanelError title="What's happening" error={anomQ.error || evQ.error}
+                  onRetry={() => { if (anomQ.isError) anomQ.refetch(); if (evQ.isError) evQ.refetch() }}
+                  retrying={anomQ.isFetching || evQ.isFetching}>
+        Couldn&apos;t check this stock for {failed.join(' or ')}.
+      </PanelError>
+    )
+  }
 
   return (
     <div className="card space-y-3">

@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { getSimulations, getSimulationPnl, getAlphaV2, getPortfolioFit } from '../api'
+import { PanelError } from './LoadState'
 
 /**
  * AlphaVsFit — two scores that answer different questions, never blended.
@@ -47,15 +48,27 @@ export default function AlphaVsFit({ ticker }) {
     retry: false,
   })
 
-  const { data: fit } = useQuery({
+  const fitQ = useQuery({
     queryKey: ['fit', ticker, simName],
     queryFn: () => getPortfolioFit({ ticker, holdings, add_pct: 10 }),
     enabled: !!holdings && Object.keys(holdings || {}).length >= 2,
     staleTime: 15 * 60 * 1000,
     retry: false,
   })
+  const fit = fitQ.data
 
   if (!holdings || !alpha || alpha.error) return null
+  // The one failure that is this panel's own: the user has a portfolio and
+  // the stock has a score, but the fit could not be worked out. It used to
+  // vanish (27 Nov 2026). A failed score shows in the five-factor panel.
+  if (fitQ.isError && !fit) {
+    return (
+      <PanelError title="Attractive vs. right for you" error={fitQ.error} onRetry={fitQ.refetch}
+                  retrying={fitQ.isFetching}>
+        Couldn&apos;t work out how {ticker.replace('.NS', '')} would fit {simName}.
+      </PanelError>
+    )
+  }
   if (fit?.held) {
     return (
       <div className="card">

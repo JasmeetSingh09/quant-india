@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { getSignalHistory } from '../api'
 import { signalLabel, rankColorClass } from '../signalLabel'
+import { PanelError } from './LoadState'
 
 // Ranks are coloured by rank, not as buy-green / sell-red (see signalLabel.js).
 const sigClass = s => rankColorClass(s)
@@ -23,7 +24,7 @@ function daysAgoLabel(iso) {
  * recorded, and the empty state says so instead of implying no signal.
  */
 export default function SignalHistory({ ticker }) {
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['signalHistory', ticker],
     queryFn: () => getSignalHistory(ticker, 30),
     enabled: !!ticker,
@@ -34,6 +35,13 @@ export default function SignalHistory({ ticker }) {
   // made this one panel about three times taller than everything beside it.
   const [showAll, setShowAll] = useState(false)
   const rows = data?.history ?? []
+  if (isError && !data) {
+    return (
+      <PanelError title="This stock's signal history" error={error} onRetry={refetch} retrying={isFetching}>
+        Couldn&apos;t load this stock&apos;s signal history.
+      </PanelError>
+    )
+  }
   if (isLoading || rows.length === 0) return null
   const PREVIEW = 10
   const shown = showAll ? rows : rows.slice(0, PREVIEW)
