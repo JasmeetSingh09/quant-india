@@ -166,7 +166,11 @@ export default function Landing() {
   // The axios interceptor already returns the body (api.js), so the count is
   // scan.succeeded. Reading scan.data.succeeded was always undefined and the
   // page showed the fallback, 2,704, while the scan scored 2,462 (2026-10-14).
-  const scored = scan?.succeeded
+  // Only a finished cycle's count. While the nightly scan runs (from 00:10 UTC)
+  // `succeeded` is the partial count of the cycle in progress, so the tile read
+  // 445, then 1,101, beside a lead that says "thousands" (QA 3 Dec 2026).
+  const scanComplete = scan?.status === 'complete' && !scan?.running
+  const scored = scanComplete ? scan?.succeeded : null
   // No number when the live count is unavailable (V4-10, 18 Nov 2026): the old
   // fallback, 2,704, was higher than any real scan and looked exactly like a
   // live figure. "Thousands" is the page's own word for it (the lead above).
