@@ -3,6 +3,7 @@ uvicorn[standard]
 python-multipart
 psycopg2-binary
 PyJWT
+cryptography  # PyJWT needs it to verify ES256 (Supabase signing keys)
 python-dotenv
 requests
 # torch is installed separately in the Dockerfile with the CPU-only index URL

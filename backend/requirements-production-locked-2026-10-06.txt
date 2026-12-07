@@ -3,6 +3,8 @@
 # the index-published hash of that exact file, or, for jinja2 / markupsafe / setuptools (served
 # by download.pytorch.org without a published hash), the hash of the fetched file, equal to PyPI's.
 # STATUS: owner-approved 2026-10-15 for production ("lock the libraries"): backend/Dockerfile installs from this file.
+# 2026-12-08 owner-approved addition: cryptography==50.0.2 (cp311-abi3 manylinux wheels, PyPI hashes) so PyJWT can
+# verify Supabase ES256 sign-ins; without it account deletion was refused for every user.
 # Use: pip install --require-hashes --no-deps -r <this file>
 
 annotated-doc==0.0.5 \
@@ -27,6 +29,10 @@ click==8.5.0 \
     --hash=sha256:255bc9599cf7748b4b1a446ccc735421bd08a2ae529a8b88597d3de5664ee360
 contourpy==1.3.3 \
     --hash=sha256:4d00e655fcef08aba35ec9610536bfe90267d7ab5ba944f7032549c55a146da1
+cryptography==50.0.2 \
+    --hash=sha256:630ebfea3bf689d075f82316324ff7433dc447fe6bc1bfc76524b74b4a9567d2 \
+    --hash=sha256:4061c0079120205fb760c58acab6443e217307dcf05e3702cf970e0689972856 \
+    --hash=sha256:9dab55f57c74c3cad24c323bacbbd04be4705ba6eb0d92e920b1fc4837ed5079
 curl_cffi==0.16.3 \
     --hash=sha256:a875a661e2f9a949be29454880bbb9553307a487c4c08819738298cf5c1622e2
 cycler==0.12.1 \
